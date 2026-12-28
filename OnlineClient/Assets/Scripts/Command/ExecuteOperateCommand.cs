@@ -34,7 +34,7 @@ public class ExecuteOperateCommand : AbstractCommand {
         if (isSelf &&
             this.GetModel<IGameModel>().CurGameType == GameType.Match &&
             !this.GetModel<IGameModel>().StandAlone.Value) {
-            this.SendCommand(new PostPlayerOperatMsgCommand(controllerType, value, payload));
+            this.GetSystem<IMatchSyncSystem>().OnOperateSubmitted(controllerType, value, payload);
         }
 
         MPlayer target = isSelf

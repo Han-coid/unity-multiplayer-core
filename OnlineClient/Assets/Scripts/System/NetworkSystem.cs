@@ -178,6 +178,15 @@ public class NetworkSystem : AbstractSystem, INetworkSystem {
 
     public void RespondAction(JsonData recJD) {
         MsgType msgType = (MsgType)(int)recJD["msg_type"];
+        bool isMatchMsg = msgType == MsgType.CreatePlayer ||
+                          msgType == MsgType.PlayerState ||
+                          msgType == MsgType.DelPlayer ||
+                          msgType == MsgType.PlayerOperat ||
+                          msgType == MsgType.PlayerCompleteGame;
+        if (isMatchMsg && this.GetSystem<IMatchSyncSystem>().HandleMessage(msgType, recJD)) {
+            return;
+        }
+
         var parser = this.GetSystem<IDataParseSystem>();
         lock (MsgLock) {
             switch (msgType) {

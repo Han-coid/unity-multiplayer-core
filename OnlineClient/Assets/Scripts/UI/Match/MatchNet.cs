@@ -1,11 +1,12 @@
-using System.Collections;
 using UnityEngine;
 using QFramework;
 
 public class MatchNet : MonoBehaviour, IController {
-    private Coroutine matchNetCor;
+    private IMatchSyncSystem _syncSystem;
 
     private void Start() {
+        _syncSystem = this.GetSystem<IMatchSyncSystem>();
+
         if (this.GetModel<IGameModel>().CurGameType == GameType.Match &&
             !this.GetModel<IGameModel>().StandAlone.Value) {
             this.GetSystem<INetworkSystem>()
@@ -13,29 +14,26 @@ public class MatchNet : MonoBehaviour, IController {
 
             this.GetSystem<INetworkSystem>().ConnectSuccAction = () => {
                 Debug.Log("MatchNet Connect Succ");
+                var matchInfo = this.GetModel<IMatchModel>().SelectInfo.Value;
+                int cid = matchInfo != null ? matchInfo.cid : 0;
                 this.SendCommand<PostCreatePlayerMsgCommand>();
-                matchNetCor = CoroutineController.Instance.StartCoroutine(SendMsg());
+                _syncSystem.StartSync(cid);
             };
         }
 
         this.RegisterEvent<ExitGameSceneEvent>(OnExitGameScene).UnRegisterWhenGameObjectDestroyed(gameObject);
     }
 
-    private void OnExitGameScene(ExitGameSceneEvent e) {
-        if (matchNetCor != null) {
-            CoroutineController.Instance.StopCoroutine(matchNetCor);
-            matchNetCor = null;
-        }
+    private void Update() {
+        _syncSystem?.Tick(Time.deltaTime);
     }
 
-    private IEnumerator SendMsg() {
-        while (true) {
-            yield return new WaitForSeconds(this.GetModel<IGameModel>().SendMsgOffTime.Value);
-            this.SendCommand<PostPlayerStateMsgCommand>();
-        }
+    private void OnExitGameScene(ExitGameSceneEvent e) {
+        _syncSystem?.StopSync();
     }
 
     private void OnDestroy() {
+        _syncSystem?.StopSync();
         if (this.GetModel<IGameModel>().CurGameType == GameType.Match &&
             !this.GetModel<IGameModel>().StandAlone.Value) {
             this.GetSystem<INetworkSystem>().CloseConnect();

@@ -47,6 +47,7 @@ public class OnlineFramework : Architecture<OnlineFramework> {
 
         RegisterSystem<IGuidanceSystem>(new GuidanceSystem());
         RegisterSystem<IMatchRoomSystem>(new MatchRoomSystem());
+        RegisterSystem<IMatchSyncSystem>(new MatchSyncSystem());
         RegisterSystem<IUISystem>(new UIControllerSystem());
 
         RegisterModel<IGameModel>(new GameModel());

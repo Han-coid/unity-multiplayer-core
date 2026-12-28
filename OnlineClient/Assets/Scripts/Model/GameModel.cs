@@ -18,6 +18,7 @@ public interface IGameModel : IModel {
     public BindableProperty<bool> StandAlone { get; }
     public BindableProperty<int> MaxSyncDelay { get; }
     public BindableProperty<int> MatchStartGameTime { get; }
+    public BindableProperty<MatchSyncMode> SyncMode { get; }
 }
 
 public class GameModel : AbstractModel, IGameModel {
@@ -33,6 +34,7 @@ public class GameModel : AbstractModel, IGameModel {
     public BindableProperty<bool> StandAlone { get; } = new BindableProperty<bool>();
     public BindableProperty<int> MaxSyncDelay { get; } = new BindableProperty<int>();
     public BindableProperty<int> MatchStartGameTime { get; } = new BindableProperty<int>();
+    public BindableProperty<MatchSyncMode> SyncMode { get; } = new BindableProperty<MatchSyncMode>();
 
     protected override void OnInit() {
         SceneLoaded.Value = false;
@@ -42,5 +44,6 @@ public class GameModel : AbstractModel, IGameModel {
         StandAlone.Value = false;
         MaxSyncDelay.Value = 4000;
         MatchStartGameTime.Value = 16;
+        SyncMode.Value = MatchSyncMode.RelayStateOp;
     }
 }

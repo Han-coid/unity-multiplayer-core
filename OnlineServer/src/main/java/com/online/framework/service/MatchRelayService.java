@@ -1,18 +1,22 @@
 package com.online.framework.service;
 
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 import cn.hutool.json.JSONObject;
+import com.online.framework.service.sync.MatchSyncHandler;
+import com.online.framework.service.sync.MatchSyncHandlerFactory;
+import com.online.framework.service.sync.MatchSyncMode;
+import com.online.framework.service.sync.MatchSyncSession;
 import com.online.framework.utils.Util;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * 统一跨协议局内实时状态与操作转发服务：
+ * 统一跨协议局内同步调度服务：
  * 同时承载 WebSocket（MatchWebSocket）与 KCP（KCPRttController）客户端，
- * 按场次 cid 分组路由，彻底修复 KCPRttController 共享成员变量覆盖、
- * WebSocket 并发 sendText 崩溃、多人进场重复广播 CreatePlayer 及断线不清理等缺陷。
+ * 按场次 cid 分组并委托给可插拔的 MatchSyncHandler 策略执行同步逻辑。
+ * 默认使用 MatchSyncMode.RELAY_STATE_OP，与原有协议完全兼容。
  */
 @Slf4j
 @Service
@@ -20,11 +24,6 @@ public class MatchRelayService {
 
     public interface RelaySender {
         void send(String jsonText);
-    }
-
-    private static class SessionGroup {
-        final ConcurrentHashMap<Integer, RelaySender> senders = new ConcurrentHashMap<>();
-        final ConcurrentHashMap<Integer, JSONObject> createPlayerMsgs = new ConcurrentHashMap<>();
     }
 
     private static class ClientBinding {
@@ -37,12 +36,36 @@ public class MatchRelayService {
         }
     }
 
-    private final ConcurrentHashMap<Integer, SessionGroup> sessionsByCid = new ConcurrentHashMap<>();
+    private final MatchSyncHandlerFactory handlerFactory = new MatchSyncHandlerFactory();
+    private final ConcurrentHashMap<Integer, MatchSyncMode> configuredModesByCid = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, MatchSyncSession> sessionsByCid = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ClientBinding> connBindings = new ConcurrentHashMap<>();
 
+    public void registerHandler(MatchSyncMode mode, Supplier<MatchSyncHandler> supplier) {
+        handlerFactory.register(mode, supplier);
+    }
+
+    public void setSessionSyncMode(int cid, MatchSyncMode mode) {
+        MatchSyncMode target = mode != null ? mode : MatchSyncMode.RELAY_STATE_OP;
+        configuredModesByCid.put(cid, target);
+        MatchSyncSession existing = sessionsByCid.get(cid);
+        if (existing != null && existing.getHandler().getMode() != target) {
+            existing.setHandler(handlerFactory.create(target));
+            log.info("MatchRelay switched sync mode: cid={}, mode={}", cid, target.getKey());
+        }
+    }
+
+    public MatchSyncMode getSessionSyncMode(int cid) {
+        MatchSyncSession existing = sessionsByCid.get(cid);
+        if (existing != null) {
+            return existing.getHandler().getMode();
+        }
+        return configuredModesByCid.getOrDefault(cid, MatchSyncMode.RELAY_STATE_OP);
+    }
+
     public int getOnlineCountInSession(int cid) {
-        SessionGroup group = sessionsByCid.get(cid);
-        return group != null ? group.senders.size() : 0;
+        MatchSyncSession session = sessionsByCid.get(cid);
+        return session != null ? session.getOnlineCount() : 0;
     }
 
     public int getTotalOnlineCount() {
@@ -54,52 +77,29 @@ public class MatchRelayService {
         int msgType = packet.getInt("msg_type", -1);
         int cid = packet.getInt("cid", 0);
         int uid = packet.getInt("uid", 0);
+
+        if (packet.containsKey("sync_mode")) {
+            MatchSyncMode requested = MatchSyncMode.fromKey(packet.getStr("sync_mode"));
+            configuredModesByCid.putIfAbsent(cid, requested);
+        }
+
         if (msgType == Util.msgType.CreatePlayer) {
             if (uid <= 0 && packet.containsKey("user_info")) {
                 uid = packet.getJSONObject("user_info").getInt("uid", 0);
             }
-            onCreatePlayer(connKey, cid, uid, packet, sender);
+            if (uid <= 0) {
+                return;
+            }
+            MatchSyncSession session = getOrCreateSession(cid);
+            connBindings.put(connKey, new ClientBinding(cid, uid));
+            session.getHandler().onPlayerJoin(session, uid, packet, sender);
         } else if (msgType == Util.msgType.DelPlayer) {
-            onRemovePlayer(connKey, cid, uid);
+            connBindings.remove(connKey);
+            removePlayerFromSession(cid, uid);
         } else {
-            relayToPeers(cid, uid, rawJson);
-        }
-    }
-
-    private void onCreatePlayer(String connKey, int cid, int uid, JSONObject createPacket, RelaySender sender) {
-        if (uid <= 0) {
-            return;
-        }
-        SessionGroup group = sessionsByCid.computeIfAbsent(cid, k -> new SessionGroup());
-        connBindings.put(connKey, new ClientBinding(cid, uid));
-        group.senders.put(uid, sender);
-        group.createPlayerMsgs.put(uid, createPacket);
-
-        String newcomerJson = createPacket.toString();
-        for (Map.Entry<Integer, RelaySender> entry : group.senders.entrySet()) {
-            int peerUid = entry.getKey();
-            if (peerUid == uid) {
-                continue;
-            }
-            // 1) 向已有对端广播新玩家的 CreatePlayer
-            safeSend(entry.getValue(), newcomerJson);
-            // 2) 向新玩家补发该已有对端的 CreatePlayer（避免原版对老玩家重复 N^2 广播）
-            JSONObject existingCreate = group.createPlayerMsgs.get(peerUid);
-            if (existingCreate != null) {
-                safeSend(sender, existingCreate.toString());
-            }
-        }
-        log.info("MatchRelay player joined: cid={}, uid={}, sessionOnline={}", cid, uid, group.senders.size());
-    }
-
-    private void relayToPeers(int cid, int senderUid, String rawJson) {
-        SessionGroup group = sessionsByCid.get(cid);
-        if (group == null) {
-            return;
-        }
-        for (Map.Entry<Integer, RelaySender> entry : group.senders.entrySet()) {
-            if (entry.getKey() != senderUid) {
-                safeSend(entry.getValue(), rawJson);
+            MatchSyncSession session = sessionsByCid.get(cid);
+            if (session != null) {
+                session.getHandler().onPacket(session, uid, msgType, packet, rawJson, sender);
             }
         }
     }
@@ -109,47 +109,25 @@ public class MatchRelayService {
         if (binding == null) {
             return;
         }
-        removeAndBroadcastDel(binding.cid, binding.uid);
+        removePlayerFromSession(binding.cid, binding.uid);
     }
 
-    private void onRemovePlayer(String connKey, int cid, int uid) {
-        connBindings.remove(connKey);
-        removeAndBroadcastDel(cid, uid);
+    private MatchSyncSession getOrCreateSession(int cid) {
+        return sessionsByCid.computeIfAbsent(cid, k -> {
+            MatchSyncMode mode = configuredModesByCid.getOrDefault(k, MatchSyncMode.RELAY_STATE_OP);
+            return new MatchSyncSession(k, handlerFactory.create(mode));
+        });
     }
 
-    private void removeAndBroadcastDel(int cid, int uid) {
-        SessionGroup group = sessionsByCid.get(cid);
-        if (group == null) {
+    private void removePlayerFromSession(int cid, int uid) {
+        MatchSyncSession session = sessionsByCid.get(cid);
+        if (session == null) {
             return;
         }
-        group.senders.remove(uid);
-        group.createPlayerMsgs.remove(uid);
-
-        if (group.senders.isEmpty()) {
-            sessionsByCid.remove(cid, group);
-            return;
-        }
-
-        JSONObject delMsg = new JSONObject();
-        delMsg.set("msg_type", Util.msgType.DelPlayer);
-        delMsg.set("cid", cid);
-        delMsg.set("uid", uid);
-        delMsg.set("timestamp", System.currentTimeMillis());
-        String delText = delMsg.toString();
-        for (RelaySender peerSender : group.senders.values()) {
-            safeSend(peerSender, delText);
-        }
-        log.info("MatchRelay player left: cid={}, uid={}, remaining={}", cid, uid, group.senders.size());
-    }
-
-    private static void safeSend(RelaySender sender, String text) {
-        if (sender == null) {
-            return;
-        }
-        try {
-            sender.send(text);
-        } catch (Exception e) {
-            log.warn("MatchRelay send failed: {}", e.getMessage());
+        session.getHandler().onPlayerLeave(session, uid);
+        if (session.isEmpty()) {
+            sessionsByCid.remove(cid, session);
+            configuredModesByCid.remove(cid);
         }
     }
 }
