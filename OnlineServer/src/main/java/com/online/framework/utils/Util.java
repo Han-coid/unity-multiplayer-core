@@ -68,6 +68,7 @@ public class Util {
         public final int MatchRoomStart = 7;
         public final int PlayerOperat = 8;
         public final int PlayerCompleteGame = 9;
+        public final int AoiSnapshot = 10;
     }
 
     public static final MsgType msgType = new MsgType();

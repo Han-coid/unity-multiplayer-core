@@ -1,7 +1,12 @@
 package com.online.framework.service;
 
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+
+import javax.annotation.PreDestroy;
 
 import cn.hutool.json.JSONObject;
 import com.online.framework.service.sync.MatchSyncHandler;
@@ -40,6 +45,34 @@ public class MatchRelayService {
     private final ConcurrentHashMap<Integer, MatchSyncMode> configuredModesByCid = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, MatchSyncSession> sessionsByCid = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ClientBinding> connBindings = new ConcurrentHashMap<>();
+    private final ScheduledExecutorService tickExecutor;
+
+    public MatchRelayService() {
+        this.tickExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "match-sync-tick");
+            t.setDaemon(true);
+            return t;
+        });
+        // 20 Hz (50ms) 统一驱动需要定时合包/模拟的同步策略（如 AOI_NEAREST）
+        this.tickExecutor.scheduleAtFixedRate(this::tickSessions, 50, 50, TimeUnit.MILLISECONDS);
+    }
+
+    private void tickSessions() {
+        for (MatchSyncSession session : sessionsByCid.values()) {
+            try {
+                if (!session.isEmpty()) {
+                    session.getHandler().onTick(session);
+                }
+            } catch (Exception e) {
+                log.warn("MatchRelay tick error (cid={}): {}", session.getCid(), e.getMessage());
+            }
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        tickExecutor.shutdownNow();
+    }
 
     public void registerHandler(MatchSyncMode mode, Supplier<MatchSyncHandler> supplier) {
         handlerFactory.register(mode, supplier);

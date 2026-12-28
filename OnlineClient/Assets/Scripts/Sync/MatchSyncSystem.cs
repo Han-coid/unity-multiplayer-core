@@ -20,6 +20,7 @@ public class MatchSyncSystem : AbstractSystem, IMatchSyncSystem {
         RegisterModule(new RelayStateOpSyncModule());
         RegisterModule(new StateSnapshotSyncModule());
         RegisterModule(new TurnBasedSyncModule());
+        RegisterModule(new AoiNearestSyncModule());
 
         var gameModel = this.GetModel<IGameModel>();
         SetMode(gameModel.SyncMode.Value);

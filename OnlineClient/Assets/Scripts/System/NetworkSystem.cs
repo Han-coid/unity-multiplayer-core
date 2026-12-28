@@ -182,7 +182,8 @@ public class NetworkSystem : AbstractSystem, INetworkSystem {
                           msgType == MsgType.PlayerState ||
                           msgType == MsgType.DelPlayer ||
                           msgType == MsgType.PlayerOperat ||
-                          msgType == MsgType.PlayerCompleteGame;
+                          msgType == MsgType.PlayerCompleteGame ||
+                          msgType == MsgType.AoiSnapshot;
         if (isMatchMsg && this.GetSystem<IMatchSyncSystem>().HandleMessage(msgType, recJD)) {
             return;
         }

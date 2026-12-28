@@ -180,6 +180,7 @@ flowchart TD
 | System | `IAddressableSystem → AddressableSystem` |
 | System | `IGuidanceSystem → GuidanceSystem` |
 | System | `IMatchRoomSystem → MatchRoomSystem` |
+| System | `IMatchSyncSystem → MatchSyncSystem` |
 | System | `IUISystem → UIControllerSystem` |
 | Model | `IGameModel`、`IUserModel`、`IMatchModel`、`ISettingsModel`、`IRoomMsgModel`、`IInputModel` |
 | Utility | `IPlayerPrefsStorage → PlayerPrefsStorage` |
@@ -210,7 +211,7 @@ flowchart TD
 | `Action BreakLineAction` | 异常断线回调（`NetworkController` 已绑定自动重连协程） |
 | `bool IsConnected` | 是否已连接 |
 | `bool NeedReconnect` | 是否需要重连 |
-| `void RespondAction(JsonData recJD)` | 收包入口（Socket 线程调用），按 `msg_type` 解析并入队 |
+| `void RespondAction(JsonData recJD)` | 收包入口（Socket 线程调用），局内消息先经 `IMatchSyncSystem.HandleMessage` 处理/抑制，未消费时按 `msg_type` 解析并入队 |
 | `object MsgLock` | 队列锁 |
 | 10 个消息队列 | 5 个强类型局内队列：`Queue<PlayerCreateMsg> PlayerCreateMsgs`、`Queue<PlayerStateMsg> PlayerStateMsgs`、`Queue<PlayerOperatMsg> PlayerOperatMsgs`、`Queue<PlayerCompleteMsg> PlayerCompleteMsgs`、`Queue<PlayerDelMsg> PlayerDelMsgs`；5 个房间队列均为 `Queue<JsonData>`：`MatchRoomCreateMsgs / MatchRoomJoinMsgs / MatchRoomExitMsgs / MatchRoomStatusMsgs / MatchRoomStartMsgs` |
 | `UniTask<bool> EnterRoom(GameType gameType, int cid)` | 调用 `v2/Game/EnterGame` 校验进场，成功后把座位号写入 `IRoomMsgModel.Num`；单机模式直接返回 `true` |
@@ -337,6 +338,37 @@ flowchart TD
 | `IImpactEffect` 及实现 | `CostMpImpact / DamageImpact / MoveImpact / BlowFlyImpact` |
 | `ISkillCharacter` | 角色需实现：`float Mp { get; set; }`、`void BeHit(float damage, bool isCrit)` |
 
+#### 4.2.13 `IMatchSyncSystem`（可插拔局内同步模块）
+文件：`Assets/Scripts/Sync/`（`MatchSyncSystem.cs`、`MatchSyncModuleBase.cs` 等）。将局内同步策略与底层 WebSocket / KCP 传输及房间系统解耦，不同 Demo 可按需切换或扩展同步模块。
+
+| 成员 | 说明 |
+|---|---|
+| `MatchSyncMode ActiveMode { get; }` | 当前激活的同步模式（默认 `RelayStateOp`） |
+| `IMatchSyncModule ActiveModule { get; }` | 当前激活的同步模块实例 |
+| `void RegisterModule(IMatchSyncModule module)` | 注册自定义同步模块（覆盖同 `Mode` 实现） |
+| `void SetMode(MatchSyncMode mode)` | 切换同步模式（同步中切换会自动 `OnStop` 旧模块并 `OnStart` 新模块） |
+| `void StartSync(int cid)` / `StopSync()` / `Tick(float deltaTime)` | 由 `MatchNet` 驱动局内同步生命周期 |
+| `void OnOperateSubmitted(ControllerType, int value, string payload)` | 由 `ExecuteOperateCommand` 调用，决定是否/如何上行操作 |
+| `bool HandleMessage(MsgType msgType, JsonData rawMsg)` | 由 `NetworkSystem.RespondAction` 调用；返回 `true` 表示已消费或抑制，不再入默认队列 |
+
+内置 3 个同步模块：
+
+| 模式（`MatchSyncMode`） | 实现类 | 服务端策略 | 定时 `PlayerState` | `PlayerOperat` | 适用场景 |
+|---|---|---|:-:|:-:|---|
+| `RelayStateOp`（默认） | `RelayStateOpSyncModule` | `RelayStateOpSyncHandler` | 开启（10 Hz） | 开启 | 竞速、跑酷、Cube 移动原型 |
+| `StateSnapshot` | `StateSnapshotSyncModule` | `StateSnapshotSyncHandler` | 开启（并向后入场者补发最新快照） | 抑制 | 自由漫游、展厅、观战 |
+| `TurnBased` | `TurnBasedSyncModule` | `TurnBasedSyncHandler` | 关闭 | 开启 | 棋牌、卡牌、战棋、低频协作 |
+| `AoiNearest` | `AoiNearestSyncModule` | `AoiNearestSyncHandler` | 开启（默认 20 Hz） | 开启（仅转发给当前可见观察者） | 千人同屏原型（九宫格 20m，最近 25 人 / 移出缓冲 32 人，内置 `[AoiPeerPool]` 对象池） |
+
+使用示例：
+```csharp
+// 客户端切换模式（与 SetMode 等价，内部已绑定监听）
+this.GetModel<IGameModel>().SyncMode.Value = MatchSyncMode.TurnBased;
+
+// 注册自定义模块
+this.GetSystem<IMatchSyncSystem>().RegisterModule(new MyCustomSyncModule());
+```
+
 ---
 
 ### 4.3 Model 层接口与数据结构
@@ -354,6 +386,7 @@ flowchart TD
 | `StandAlone` | `BindableProperty<bool>` | false | 是否单机模式 |
 | `MaxSyncDelay` | `BindableProperty<int>` | 4000 | 远端超时剔除阈值（ms） |
 | `MatchStartGameTime` | `BindableProperty<int>` | 16 | 开局偏移参数 |
+| `SyncMode` | `BindableProperty<MatchSyncMode>` | `RelayStateOp` | 局内同步模式，变更时自动通知 `IMatchSyncSystem.SetMode` |
 
 #### `IUserModel`
 > 下列属性均为 `BindableProperty<T>`，业务代码读写需使用 `.Value`。
@@ -424,7 +457,7 @@ flowchart TD
 | `EnterMatchCommand` | `MatchInfo info, bool autoLoadScene = false, SceneID targetScene = SceneID.Game` | 校验场次未过期 → `CleanData` → 写入 `SelectInfo` → `CurGameType=Match`，可选自动加载场景 | — |
 | `LoadSceneCommand` | `SceneID id` 或 `string sceneName` | 同步加载场景并维护场景状态 | — |
 | `ExitGameSceneCommand` | — | 联机时发送 `DelPlayer`，派发 `ExitGameSceneEvent`，清空 `peers` 与 `SelfPlayer`（不切场景） | `ExitGameSceneEvent` |
-| `ExecuteOperateCommand` | `int uid, ControllerType type, int value, string payload = ""` | 本地玩家且联机时发送 `PlayerOperat`；并调用目标实体 `MPlayer.OnOperate` | — |
+| `ExecuteOperateCommand` | `int uid, ControllerType type, int value, string payload = ""` | 本地玩家且联机时经 `IMatchSyncSystem.OnOperateSubmitted` 上行；并调用目标实体 `MPlayer.OnOperate` | — |
 | `MakeNewPlayerCommand` | `PlayerCreateMsg msg` | 派发 `MakeNewPlayerEvent` | `MakeNewPlayerEvent` |
 | `PostCreatePlayerMsgCommand` | — | 发送 `CreatePlayer`（位置/旋转/速度/昵称） | — |
 | `PostPlayerStateMsgCommand` | — | 发送 `PlayerState` 快照 | — |
@@ -475,7 +508,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 启动与常驻 | `NetworkController` | `Game/NetworkController.cs` | `Bootstrap.unity` 独立空物体 | **必挂** | 配置 `ServerType`/`NetType`、绑定断线重连协程，并在每个 `FixedUpdate` 将 Socket 线程消息批量排空至主线程分发（常驻 `DontDestroyOnLoad`） |
 | 启动与常驻 | `CoroutineController` | `Game/CoroutineController.cs` | `Bootstrap.unity` 独立空物体 | **必挂** | 全局协程宿主单例，供非 `MonoBehaviour` 的 `System` / `Command` / `Util` 启动协程 |
 | 启动与常驻 | `UIController` | `Game/UIController.cs` | `Bootstrap.unity` `UIManager` Canvas | 可选（用 `IUISystem` 时必挂） | 持久化分层 UI 容器单例，按 `pageKey` 动态加载 Addressables 页面至 6 个 `UILevelType` 层级 |
-| 局内联机 | `MatchNet` | `UI/Match/MatchNet.cs` | 战斗场景空物体 | 联机战斗必挂 | 联机模式下连接局内 WS/KCP（`50001`），发送 `CreatePlayer` 并按 `SendMsgOffTime` 定时上报 `PlayerState`；退局/销毁时停止上报并断开连接 |
+| 局内联机 | `MatchNet` | `UI/Match/MatchNet.cs` | 战斗场景空物体 | 联机战斗必挂 | 联机模式下连接局内 WS/KCP（`50001`），发送 `CreatePlayer`，并委托 `IMatchSyncSystem` 驱动 `StartSync / Tick / StopSync`；销毁时断开连接 |
 | 局内联机 | `PlayerController` | `Game/PlayerController.cs` | 战斗场景空物体 | 推荐挂载 | 角色生成器：生成本地 `SelfPlayer`、监听 `MakeNewPlayerEvent` 生成远端 `peers`、监听 `PeerControllerEvent` 转发 `ExecuteOperateCommand` |
 | 局内联机 | `MPlayer` | `Game/MPlayer.cs` | 玩家 Prefab 根节点（或由业务子类继承） | 角色实体基类 | 同步实体基类：远端位置/旋转/速度平滑插值（`AdjustState`）、超时剔除（`MaxSyncDelay`）、接收 `OnOperate`/`OnCustomOperate`（本地移动需子类实现） |
 | UI 与调试 | `UIPenal` | `UI/UIPenal.cs` | 自定义 UI 页面 Prefab（需继承） | 抽象基类 | 受 `UIController` 管理的页面基类，提供 `InitData(object data)` 接收打开页面时传入的数据 |
@@ -529,9 +562,10 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 #### `MatchNet`（战斗场景）
 | 行为 | 说明 |
 |---|---|
-| `Start` | 联机模式下连接局内通道（`RequestUrl.matchWSUrl` 或 `kcpServerUrl:50001`），连接成功后发送 `CreatePlayer`，并每 `SendMsgOffTime` 秒发送 `PlayerState` |
-| 收到 `ExitGameSceneEvent` | 停止发送快照 |
-| `OnDestroy` | 联机模式下关闭长连接 |
+| `Start` | 联机模式下连接局内通道（`RequestUrl.matchWSUrl` 或 `kcpServerUrl:50001`），连接成功后发送 `CreatePlayer` 并调用 `IMatchSyncSystem.StartSync(cid)` |
+| `Update` | 调用 `IMatchSyncSystem.Tick(Time.deltaTime)` |
+| 收到 `ExitGameSceneEvent` | 调用 `IMatchSyncSystem.StopSync()` |
+| `OnDestroy` | 调用 `IMatchSyncSystem.StopSync()`，联机模式下关闭长连接 |
 
 #### `PlayerController`（战斗场景，角色生成器）
 | 成员 | 说明 |
@@ -618,7 +652,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `GameType` | `Match = 0, StandAlone = 1` |
 | `SceneID` | `Bootstrap/Login = 0, Index = 1, Loading = 2, Game = 3`（纯框架版 Build Settings 仅含 Bootstrap，其他值供业务自行使用） |
 | `ControllerType` | `Horizontal = 0, Vertical = 1, Jump = 2, Attack = 3, Custom = 4` |
-| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9` |
+| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9, AoiSnapshot 10` |
+| `MatchSyncMode` | `RelayStateOp = 0, StateSnapshot = 1, TurnBased = 2, AoiNearest = 3`（对应服务端键名 `relay_state_op / state_snapshot / turn_based / aoi_nearest`） |
 | `UILevelType` | `Prepare, Main, UIPage, Popup, Alart, Debug` |
 | `SoundType` | `Button_Low, Close, Lose, Win` |
 | `LaunchStates` | 见 4.7 |
@@ -702,8 +737,21 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 2 | DelPlayer | `cid, uid, timestamp`（断线时服务端自动广播） |
 | 8 | PlayerOperat | `cid, uid, controller_type, value, payload, timestamp` |
 | 9 | PlayerCompleteGame | `cid, uid, complete_time` |
+| 10 | AoiSnapshot | 服务端 20 Hz（50ms）合包下行：`{"msg_type":10,"cid":cid,"ts":ms,"e":[[uid,px,py,pz,ry,vx,vy,vz,name]],"u":[[uid,px,py,pz,ry,vx,vy,vz]],"l":[uid]}`（仅在 `e`/`u`/`l` 非空时发送） |
 
 扩展建议：优先使用 `ControllerType.Custom` + `value`（操作码）+ `payload`（JSON 字符串），服务端原样转发，无需改服务端。
+
+服务端局内同步已按场次 `cid` 解耦为可插拔策略（位于 `service/sync/` 包：`MatchSyncMode`、`MatchSyncHandler`、`MatchSyncSession`、`MatchSyncHandlerFactory`）：
+- 可在业务代码中调用 `matchRelayService.setSessionSyncMode(cid, MatchSyncMode.AOI_NEAREST)` 指定场次模式，或调用 `registerHandler(mode, supplier)` 注册自定义处理器。
+- 局内消息支持可选字段 `sync_mode`（`relay_state_op` / `state_snapshot` / `turn_based` / `aoi_nearest`），在场次未预设模式时自动初始化。
+- 服务端 `MatchRelayService` 内置 `match-sync-tick` 单线程调度器（20 Hz / 50ms），统一驱动覆写了 `onTick` 的策略（如 `AOI_NEAREST`）。
+
+**AOI 压测机器人脚本（`tools/aoi_stress_test.py`）**：
+```powershell
+pip install websockets
+python D:\new_online_core\tools\aoi_stress_test.py --bots 60 --duration 15 --radius 40 --hz 10
+```
+输出实时在线数、平均/峰值可见人数（校验 `<= 32` 迟滞上限）、下行包速率（pkt/s）与带宽（KB/s）。
 
 ---
 
@@ -863,7 +911,7 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 ### 8.1 当前服务端架构边界
 
-- **纯中继模式（Relay）**：服务端 `MatchRelayService` 仅按 `cid` / `uid` 转发客户端上报的位置与操作包，**不包含服务端权威物理与防外挂校验**。
+- **可插拔中继模式（Relay）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`），其中 `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人与 20 Hz 紧凑 JSON 数组合包原型；默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
 - **单机内存状态**：`RoomManagerService` 使用单机内存 `ConcurrentHashMap` 管理房间，默认硬编码上限 **`MAX_PLAYERS_PER_ROOM = 4`**、**`MAX_TOTAL_ROOMS = 256`**（不支持多节点集群水平扩展）。
 - **KCP 端口懒启动**：`KCPRttController`（UDP `50001`）与 `MatchRoomKCPController`（UDP `50002`）是在收到对应的 HTTP `POST` 请求（`/v2/KCP/RttServer` / `/v2/KCP/MatchRoom`）时才懒初始化绑定端口，并非 Spring Boot 启动时立刻监听。
 

@@ -16,4 +16,10 @@ public interface MatchSyncHandler {
     void onPacket(MatchSyncSession session, int uid, int msgType, JSONObject packet, String rawJson, RelaySender sender);
 
     void onPlayerLeave(MatchSyncSession session, int uid);
+
+    /**
+     * 可选定时 Tick 钩子（默认空实现；AOI_NEAREST / 帧同步 / 服务端权威模式可覆写）。
+     */
+    default void onTick(MatchSyncSession session) {
+    }
 }
