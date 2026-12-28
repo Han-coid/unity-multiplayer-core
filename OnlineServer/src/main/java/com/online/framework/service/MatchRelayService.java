@@ -148,8 +148,17 @@ public class MatchRelayService {
     private MatchSyncSession getOrCreateSession(int cid) {
         return sessionsByCid.computeIfAbsent(cid, k -> {
             MatchSyncMode mode = configuredModesByCid.getOrDefault(k, MatchSyncMode.RELAY_STATE_OP);
-            return new MatchSyncSession(k, handlerFactory.create(mode));
+            return new MatchSyncSession(k, handlerFactory.create(mode), uid -> onSessionPlayerEvicted(k, uid));
         });
+    }
+
+    private void onSessionPlayerEvicted(int cid, int uid) {
+        connBindings.entrySet().removeIf(e -> e.getValue().cid == cid && e.getValue().uid == uid);
+        MatchSyncSession session = sessionsByCid.get(cid);
+        if (session != null && session.isEmpty()) {
+            sessionsByCid.remove(cid, session);
+            configuredModesByCid.remove(cid);
+        }
     }
 
     private void removePlayerFromSession(int cid, int uid) {

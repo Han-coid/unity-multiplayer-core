@@ -23,6 +23,8 @@ public class PostCreatePlayerMsgCommand : AbstractCommand {
         w.WriteObjectStart();
         w.WritePropertyName("msg_type");
         w.Write((int)MsgType.CreatePlayer);
+        w.WritePropertyName("sync_mode");
+        w.Write(this.GetSystem<IMatchSyncSystem>().ActiveMode.ToServerKey());
         w.WritePropertyName("uid");
         w.Write(this.GetModel<IUserModel>().Uid.Value);
         w.WritePropertyName("cid");

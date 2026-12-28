@@ -1,8 +1,5 @@
 ﻿using LitJson;
 using System;
-using System.Collections;
-using System.Collections.Generic;
-using System.Threading.Tasks;
 using UnityEngine;
 using UnityWebSocket;
 using QFramework;
@@ -14,8 +11,6 @@ public class WebSocketSystem : AbstractSystem, IWebSocketSystem {
     private string address = "";
     private int receiveCount;
     private IWebSocket socket;
-    private JsonData recJD = new JsonData();
-    private PlayerStateMsg playerStateMsg = new PlayerStateMsg();
 
     public Action ConnectSuccAction { get; set; }
     public Action CloseSuccAction { get; set; }
@@ -26,12 +21,18 @@ public class WebSocketSystem : AbstractSystem, IWebSocketSystem {
         get { return socket != null && socket.ReadyState == WebSocketState.Open; }
     }
 
-
     public void Reconnect() {
-        socket.ConnectAsync();
+        if (string.IsNullOrEmpty(address)) {
+            return;
+        }
+        if (socket != null && (socket.ReadyState == WebSocketState.Open || socket.ReadyState == WebSocketState.Connecting)) {
+            return;
+        }
+        Connect(address);
     }
 
     public void Connect(string url, int port = 0) {
+        CleanupSocket();
         address = url;
         socket = new WebSocket(address);
         socket.OnOpen += Socket_OnOpen;
@@ -42,36 +43,67 @@ public class WebSocketSystem : AbstractSystem, IWebSocketSystem {
     }
 
     public void SendMsgToServer(string msg) {
-        if (socket != null) {
+        if (socket != null && socket.ReadyState == WebSocketState.Open && !string.IsNullOrEmpty(msg)) {
             socket.SendAsync(msg);
         }
     }
 
     public void CloseConnect() {
         NeedReconnect = false;
-        if (socket != null && socket.ReadyState != WebSocketState.Closed) {
-            socket.CloseAsync();
+        CleanupSocket();
+        CloseSuccAction?.Invoke();
+    }
+
+    private void CleanupSocket() {
+        if (socket == null) {
+            return;
+        }
+        IWebSocket oldSocket = socket;
+        socket = null;
+        oldSocket.OnOpen -= Socket_OnOpen;
+        oldSocket.OnMessage -= Socket_OnMessage;
+        oldSocket.OnClose -= Socket_OnClose;
+        oldSocket.OnError -= Socket_OnError;
+        try {
+            if (oldSocket.ReadyState == WebSocketState.Open || oldSocket.ReadyState == WebSocketState.Connecting) {
+                oldSocket.CloseAsync();
+            }
+        } catch (Exception ex) {
+            Debug.LogWarning("[WebSocketSystem] Close old socket error: " + ex.Message);
         }
     }
 
     private void Socket_OnOpen(object sender, OpenEventArgs e) {
+        if (!ReferenceEquals(sender, socket)) {
+            return;
+        }
         Debug.Log(string.Format("Connected: {0}\n", address));
-        ConnectSuccAction?.Invoke();
         NeedReconnect = false;
+        ConnectSuccAction?.Invoke();
     }
 
     private void Socket_OnMessage(object sender, MessageEventArgs e) {
+        if (!ReferenceEquals(sender, socket)) {
+            return;
+        }
         if (e.IsBinary) {
             Debug.Log(string.Format("Receive Bytes ({1}): {0}\n", e.Data, e.RawData.Length));
-        } else if (e.IsText) {
-            recJD = JsonMapper.ToObject(e.Data);
-            this.GetSystem<INetworkSystem>().RespondAction(recJD);
+        } else if (e.IsText && !string.IsNullOrEmpty(e.Data)) {
+            try {
+                JsonData jd = JsonMapper.ToObject(e.Data);
+                this.GetSystem<INetworkSystem>().RespondAction(jd);
+            } catch (Exception ex) {
+                Debug.LogWarning("[WebSocketSystem] JSON parse error: " + ex.Message);
+            }
         }
 
         receiveCount += 1;
     }
 
     private void Socket_OnClose(object sender, CloseEventArgs e) {
+        if (!ReferenceEquals(sender, socket)) {
+            return;
+        }
         Debug.Log(string.Format("Closed: StatusCode: {0}, Reason: {1}\n", e.StatusCode, e.Reason));
         if (e.StatusCode != CloseStatusCode.Normal) {
             NeedReconnect = true;
@@ -84,6 +116,9 @@ public class WebSocketSystem : AbstractSystem, IWebSocketSystem {
     }
 
     private void Socket_OnError(object sender, ErrorEventArgs e) {
+        if (!ReferenceEquals(sender, socket)) {
+            return;
+        }
         Debug.Log(string.Format("Error: {0}\n", e.Message));
     }
 

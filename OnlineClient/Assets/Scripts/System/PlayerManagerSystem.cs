@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using UnityEngine;
 using QFramework;
 
@@ -76,6 +77,10 @@ public class PlayerManagerSystem : AbstractSystem, IPlayerManagerSystem {
 
     public MPlayer SelfPlayer { get; set; }
 
+    // 正在异步拉取用户信息的 uid 集合，防止高频状态/操作包引发重复 GetUserInfo HTTP 风暴
+    private readonly HashSet<int> _fetchingUids = new HashSet<int>();
+    private readonly Dictionary<int, PlayerStateMsg> _pendingLatestStates = new Dictionary<int, PlayerStateMsg>();
+
     public MPlayer GetPlayerByUid(int uid) {
         if (SelfPlayer != null && SelfPlayer.userInfo != null && uid == SelfPlayer.userInfo.uid) {
             return SelfPlayer;
@@ -103,26 +108,58 @@ public class PlayerManagerSystem : AbstractSystem, IPlayerManagerSystem {
     }
 
     private async void AdjustPeerPlayer(PlayerStateMsg playerStateMsg) {
-        if (!peers.TryGetValue(playerStateMsg.uid, out var peer)) {
-            var userInfo = await this.GetSystem<INetworkSystem>().GetUserInfo(playerStateMsg.uid);
-            if (!peers.ContainsKey(playerStateMsg.uid)) {
-                PlayerCreateMsg createMsg = new PlayerCreateMsg(playerStateMsg, userInfo);
-                this.SendEvent(new MakeNewPlayerEvent(createMsg));
-            }
-        } else {
+        int uid = playerStateMsg.uid;
+        if (peers.TryGetValue(uid, out var peer) && peer != null) {
             peer.AdjustState(playerStateMsg.pos, playerStateMsg.rot, playerStateMsg.velocity);
+            return;
+        }
+
+        _pendingLatestStates[uid] = playerStateMsg;
+        if (!_fetchingUids.Add(uid)) {
+            return;
+        }
+
+        try {
+            var userInfo = await this.GetSystem<INetworkSystem>().GetUserInfo(uid);
+            PlayerStateMsg latest = _pendingLatestStates.TryGetValue(uid, out var cached) ? cached : playerStateMsg;
+            if (!peers.ContainsKey(uid)) {
+                PlayerCreateMsg createMsg = new PlayerCreateMsg(latest, userInfo);
+                this.SendEvent(new MakeNewPlayerEvent(createMsg));
+            } else if (peers.TryGetValue(uid, out var createdPeer) && createdPeer != null) {
+                createdPeer.AdjustState(latest.pos, latest.rot, latest.velocity);
+            }
+        } catch (Exception ex) {
+            Debug.LogWarning($"[PlayerManagerSystem] Fetch userInfo failed for uid={uid}: {ex.Message}");
+        } finally {
+            _fetchingUids.Remove(uid);
+            _pendingLatestStates.Remove(uid);
         }
     }
 
     private async void AdjustPeerPlayer(PlayerOperatMsg playerOperatMsg) {
-        if (!peers.ContainsKey(playerOperatMsg.uid)) {
-            var userInfo = await this.GetSystem<INetworkSystem>().GetUserInfo(playerOperatMsg.uid);
-            if (!peers.ContainsKey(playerOperatMsg.uid)) {
+        int uid = playerOperatMsg.uid;
+        if (peers.ContainsKey(uid)) {
+            this.SendEvent(new PeerControllerEvent(playerOperatMsg));
+            return;
+        }
+
+        if (!_fetchingUids.Add(uid)) {
+            return;
+        }
+
+        try {
+            var userInfo = await this.GetSystem<INetworkSystem>().GetUserInfo(uid);
+            if (!peers.ContainsKey(uid)) {
                 PlayerCreateMsg createMsg = new PlayerCreateMsg(playerOperatMsg, userInfo);
                 this.SendEvent(new MakeNewPlayerEvent(createMsg));
             }
-        } else {
-            this.SendEvent(new PeerControllerEvent(playerOperatMsg));
+            if (peers.ContainsKey(uid)) {
+                this.SendEvent(new PeerControllerEvent(playerOperatMsg));
+            }
+        } catch (Exception ex) {
+            Debug.LogWarning($"[PlayerManagerSystem] Fetch userInfo (operat) failed for uid={uid}: {ex.Message}");
+        } finally {
+            _fetchingUids.Remove(uid);
         }
     }
 
@@ -130,6 +167,9 @@ public class PlayerManagerSystem : AbstractSystem, IPlayerManagerSystem {
         if (SelfPlayer != null && SelfPlayer.userInfo != null && uid == SelfPlayer.userInfo.uid) {
             return;
         }
+
+        _fetchingUids.Remove(uid);
+        _pendingLatestStates.Remove(uid);
 
         if (!peers.TryGetValue(uid, out var peer)) {
             return;

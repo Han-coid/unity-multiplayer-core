@@ -206,7 +206,7 @@ flowchart TD
 | `void SendMsgToServer(string msg)` | 通过当前长连接发送 JSON 文本 |
 | `void CloseConnect()` | 主动关闭当前长连接（不触发重连） |
 | `void Reconnect()` | 重新连接 |
-| `Action ConnectSuccAction` | 连接成功回调（注：`MatchRoomSystem` 与 `MatchNet` 当前是在调用 `Connect(...)` **之后**再赋值该回调，若底层同步触发存在漏调风险，业务自行调用时建议提前设置） |
+| `Action ConnectSuccAction` | 连接成功回调（`MatchRoomSystem` 与 `MatchNet` 均已改为先赋值回调再建连；其中 `MatchNet` 已将回调投递回 Unity 主线程执行，避免后台线程访问 `Transform`/`Rigidbody`） |
 | `Action CloseSuccAction` | 连接关闭回调 |
 | `Action BreakLineAction` | 异常断线回调（`NetworkController` 已绑定自动重连协程） |
 | `bool IsConnected` | 是否已连接 |
@@ -459,7 +459,7 @@ this.GetSystem<IMatchSyncSystem>().RegisterModule(new MyCustomSyncModule());
 | `ExitGameSceneCommand` | — | 联机时发送 `DelPlayer`，派发 `ExitGameSceneEvent`，清空 `peers` 与 `SelfPlayer`（不切场景） | `ExitGameSceneEvent` |
 | `ExecuteOperateCommand` | `int uid, ControllerType type, int value, string payload = ""` | 本地玩家且联机时经 `IMatchSyncSystem.OnOperateSubmitted` 上行；并调用目标实体 `MPlayer.OnOperate` | — |
 | `MakeNewPlayerCommand` | `PlayerCreateMsg msg` | 派发 `MakeNewPlayerEvent` | `MakeNewPlayerEvent` |
-| `PostCreatePlayerMsgCommand` | — | 发送 `CreatePlayer`（位置/旋转/速度/昵称） | — |
+| `PostCreatePlayerMsgCommand` | — | 发送 `CreatePlayer`（位置/旋转/速度/昵称，并自动携带当前 `IMatchSyncSystem.ActiveMode` 对应的 `sync_mode`） | — |
 | `PostPlayerStateMsgCommand` | — | 发送 `PlayerState` 快照 | — |
 | `PostPlayerOperatMsgCommand` | `ControllerType type, int value, string payload = ""` | 发送 `PlayerOperat` | — |
 | `PostDelPlayerMsgCommand` | — | 发送 `DelPlayer` | — |
@@ -749,9 +749,21 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 **AOI 压测机器人脚本（`tools/aoi_stress_test.py`）**：
 ```powershell
 pip install websockets
-python D:\new_online_core\tools\aoi_stress_test.py --bots 60 --duration 15 --radius 40 --hz 10
+python D:\new_online_core\tools\aoi_stress_test.py --bots 1000 --duration 15 --radius 120 --hz 10 --ramp 4
 ```
-输出实时在线数、平均/峰值可见人数（校验 `<= 32` 迟滞上限）、下行包速率（pkt/s）与带宽（KB/s）。
+参数说明：`--ramp` 控制错峰建连时长（默认 `3.0s`），避免瞬时连接风暴。输出实时在线数、平均/峰值可见人数（校验 `<= 32` 迟滞上限）、下行包速率（pkt/s）与带宽（KB/s）。
+
+**实测基准（`192.168.1.111:8081`，`cid=999`，上报 `10 Hz`）**：
+
+| 阶段 | 并发人数 | 错误数 | 是否卡死 | 稳态包速率 | 平均下行带宽 | 峰值可见 |
+| --- | ---: | ---: | :---: | ---: | ---: | ---: |
+| 旧版全量中继 | 60 | 0 | 否 | ~32,500 pkt/s | 6,183.8 KB/s（~50 Mbps） | 59 |
+| `AOI_NEAREST`（同步发送） | 60 | 0 | 否 | ~555 pkt/s | 575.4 KB/s（~4.6 Mbps） | 25 |
+| `AOI_NEAREST`（同步发送） | 500 | 0 | 否 | ~3,000 pkt/s | 3,366.4 KB/s（~27 Mbps） | 27 |
+| `AOI_NEAREST`（同步发送） | 1000 | 0 | 是（多段 `0 pkt/s`） | 停摆 | 59.5 KB/s | 25 |
+| **`AOI_NEAREST`（异步有界队列 + `StringBuilder` + 错峰）** | **1000** | **0** | **否（全程稳定）** | **~2,900～3,500 pkt/s** | **4,593.4 KB/s（~36 Mbps）** | **26** |
+
+> 千人同屏总下行带宽（~36 Mbps）较旧版 60 人（~50 Mbps）仍低约 26%，1000 人总包数 `82,608`（`e=105,172 / u=1,279,770 / l=81,637`）。后续如需把 1000 人稳态刷新率从 ~3 Hz 拉满至 10～20 Hz，可将 `onTick` 改为多线程分片并行计算并可选升级为二进制协议。
 
 ---
 
@@ -911,7 +923,7 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 ### 8.1 当前服务端架构边界
 
-- **可插拔中继模式（Relay）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`），其中 `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人与 20 Hz 紧凑 JSON 数组合包原型；默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
+- **可插拔中继模式（Relay）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`），其中 `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人、20 Hz `StringBuilder` 紧凑 JSON 数组合包与 30s 静默僵尸连接自动剔除，配合 `MatchWebSocket` 有界非阻塞异步发送队列（单连接上限 32 条、超限丢旧帧），实测已通过 **1000 人同屏零报错不断流**压测；默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
 - **单机内存状态**：`RoomManagerService` 使用单机内存 `ConcurrentHashMap` 管理房间，默认硬编码上限 **`MAX_PLAYERS_PER_ROOM = 4`**、**`MAX_TOTAL_ROOMS = 256`**（不支持多节点集群水平扩展）。
 - **KCP 端口懒启动**：`KCPRttController`（UDP `50001`）与 `MatchRoomKCPController`（UDP `50002`）是在收到对应的 HTTP `POST` 请求（`/v2/KCP/RttServer` / `/v2/KCP/MatchRoom`）时才懒初始化绑定端口，并非 Spring Boot 启动时立刻监听。
 

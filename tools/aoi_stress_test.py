@@ -45,9 +45,12 @@ async def run_bot(
     radius: float,
     hz: float,
     duration: float,
+    start_delay: float,
     stats: Stats,
     stop_event: asyncio.Event,
 ) -> None:
+    if start_delay > 0:
+        await asyncio.sleep(start_delay)
     angle = random.uniform(0, math.tau)
     dist = math.sqrt(random.random()) * radius
     px = math.cos(angle) * dist
@@ -183,18 +186,29 @@ async def main() -> None:
     parser.add_argument("--radius", type=float, default=40.0, help="随机活动半径（米）")
     parser.add_argument("--hz", type=float, default=10.0, help="单机器人上报频率 Hz")
     parser.add_argument("--base-uid", type=int, default=100000, help="起始测试 uid")
+    parser.add_argument("--ramp", type=float, default=3.0, help="错峰建连时长（秒），避免瞬时连接风暴")
     args = parser.parse_args()
 
     stats = Stats()
     stop_event = asyncio.Event()
     print(
         f"启动压测: url={args.url} cid={args.cid} bots={args.bots} "
-        f"duration={args.duration}s radius={args.radius}m hz={args.hz}"
+        f"duration={args.duration}s radius={args.radius}m hz={args.hz} ramp={args.ramp}s"
     )
-    rep = asyncio.create_task(reporter(stats, args.duration + 1.0, stop_event))
+    rep = asyncio.create_task(reporter(stats, args.duration + args.ramp + 1.0, stop_event))
     tasks = [
         asyncio.create_task(
-            run_bot(args.base_uid + i, args.url, args.cid, args.radius, args.hz, args.duration, stats, stop_event)
+            run_bot(
+                args.base_uid + i,
+                args.url,
+                args.cid,
+                args.radius,
+                args.hz,
+                args.duration,
+                (i / max(1, args.bots)) * max(0.0, args.ramp),
+                stats,
+                stop_event,
+            )
         )
         for i in range(args.bots)
     ]

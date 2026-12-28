@@ -47,6 +47,7 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
     private readonly List<JsonData> _roomStatusBuf = new List<JsonData>();
 
     private Coroutine _reconnectCor;
+    private volatile bool _pendingReconnect;
 
     private void Awake() {
         this.RegisterEvent<InitNetworkEvent>(OnInitNetwork).UnRegisterWhenGameObjectDestroyed(gameObject);
@@ -61,10 +62,8 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
         host = net.HttpBaseUrl;
 
         net.BreakLineAction = () => {
-            if (_reconnectCor != null) {
-                StopCoroutine(_reconnectCor);
-            }
-            _reconnectCor = StartCoroutine(Reconnect());
+            // 投递到主线程 FixedUpdate 启动协程，避免 KCP/WebSocket 后台线程触发跨线程异常
+            _pendingReconnect = true;
         };
     }
 
@@ -86,6 +85,14 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
     }
 
     private void FixedUpdate() {
+        if (_pendingReconnect) {
+            _pendingReconnect = false;
+            if (_reconnectCor != null) {
+                StopCoroutine(_reconnectCor);
+            }
+            _reconnectCor = StartCoroutine(Reconnect());
+        }
+
         var net = this.GetSystem<INetworkSystem>();
         lock (net.MsgLock) {
             DrainQueue(net.PlayerCreateMsgs, _createBuf);

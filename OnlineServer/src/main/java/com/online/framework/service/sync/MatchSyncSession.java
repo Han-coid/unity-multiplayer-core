@@ -2,6 +2,7 @@ package com.online.framework.service.sync;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntConsumer;
 
 import cn.hutool.json.JSONObject;
 import com.online.framework.service.MatchRelayService.RelaySender;
@@ -17,12 +18,24 @@ public class MatchSyncSession {
 
     private final int cid;
     private volatile MatchSyncHandler handler;
+    private final IntConsumer onPlayerEvicted;
     private final ConcurrentHashMap<Integer, RelaySender> senders = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, JSONObject> createPlayerMsgs = new ConcurrentHashMap<>();
 
     public MatchSyncSession(int cid, MatchSyncHandler handler) {
+        this(cid, handler, null);
+    }
+
+    public MatchSyncSession(int cid, MatchSyncHandler handler, IntConsumer onPlayerEvicted) {
         this.cid = cid;
         this.handler = handler;
+        this.onPlayerEvicted = onPlayerEvicted;
+    }
+
+    public void notifyPlayerEvicted(int uid) {
+        if (onPlayerEvicted != null) {
+            onPlayerEvicted.accept(uid);
+        }
     }
 
     public int getCid() {

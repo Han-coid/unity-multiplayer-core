@@ -10,7 +10,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
 import com.online.framework.service.MatchRelayService.RelaySender;
 import com.online.framework.utils.Util;
@@ -19,7 +18,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * 千人同屏原型同步策略（九宫格 AOI + Top-K 最近玩家 + 迟滞防抖 + 20 Hz 紧凑 JSON 数组合包）：
  * - 进入上限：25 人；移出缓冲上限：32 人（减少边界玩家频繁进出闪烁）
- * - 网格尺寸：20m；若九宫格候选不足 25 人则自动逐环扩圈（最多 5 环）
+ * - 网格尺寸：20m；若九宫格候选不足则自动逐环扩圈（最多 5 环）
+ * - 使用 StringBuilder 直写 JSON，避免每 Tick 大量 JSONObject/JSONArray 对象分配
  * - 下行格式（msg_type=10 / AoiSnapshot）：
  *   {"msg_type":10,"cid":cid,"ts":ms,"e":[[uid,px,py,pz,ry,vx,vy,vz,name]],"u":[[uid,px,py,pz,ry,vx,vy,vz]],"l":[uid]}
  * - PlayerOperat 仅转发给当前 visibleSets 中包含发送者的观察者，避免全服广播。
@@ -31,11 +31,18 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
     public static final int DEFAULT_ENTER_LIMIT = 25;
     public static final int DEFAULT_EXIT_LIMIT = 32;
     public static final int DEFAULT_MAX_SEARCH_RINGS = 5;
+    public static final long DEFAULT_IDLE_TIMEOUT_MS = 30_000L;
+    private static final long ZOMBIE_SWEEP_INTERVAL_MS = 2_000L;
+
+    private static final ThreadLocal<StringBuilder> JSON_BUF =
+            ThreadLocal.withInitial(() -> new StringBuilder(1024));
 
     private final float cellSize;
     private final int enterLimit;
     private final int exitLimit;
     private final int maxSearchRings;
+    private final long idleTimeoutMs;
+    private volatile long lastZombieSweepMs;
 
     private static class PlayerSnapshot {
         final int uid;
@@ -44,10 +51,11 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         volatile float ry;
         volatile float vx, vy, vz;
         volatile long cellKey;
+        volatile long lastActiveMs;
         final AtomicLong version = new AtomicLong(1);
 
         PlayerSnapshot(int uid, String name, float px, float py, float pz, float ry,
-                float vx, float vy, float vz, long cellKey) {
+                float vx, float vy, float vz, long cellKey, long nowMs) {
             this.uid = uid;
             this.name = name;
             this.px = px;
@@ -58,33 +66,31 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             this.vy = vy;
             this.vz = vz;
             this.cellKey = cellKey;
+            this.lastActiveMs = nowMs;
         }
 
-        JSONArray toEnterArray() {
-            JSONArray arr = new JSONArray();
-            arr.add(uid);
-            arr.add(round2(px));
-            arr.add(round2(py));
-            arr.add(round2(pz));
-            arr.add(round1(ry));
-            arr.add(round2(vx));
-            arr.add(round2(vy));
-            arr.add(round2(vz));
-            arr.add(name != null ? name : ("Player_" + uid));
-            return arr;
+        void appendEnter(StringBuilder sb) {
+            sb.append('[').append(uid).append(',')
+                    .append(round2(px)).append(',')
+                    .append(round2(py)).append(',')
+                    .append(round2(pz)).append(',')
+                    .append(round1(ry)).append(',')
+                    .append(round2(vx)).append(',')
+                    .append(round2(vy)).append(',')
+                    .append(round2(vz)).append(',');
+            appendJsonString(sb, name != null ? name : ("Player_" + uid));
+            sb.append(']');
         }
 
-        JSONArray toUpdateArray() {
-            JSONArray arr = new JSONArray();
-            arr.add(uid);
-            arr.add(round2(px));
-            arr.add(round2(py));
-            arr.add(round2(pz));
-            arr.add(round1(ry));
-            arr.add(round2(vx));
-            arr.add(round2(vy));
-            arr.add(round2(vz));
-            return arr;
+        void appendUpdate(StringBuilder sb) {
+            sb.append('[').append(uid).append(',')
+                    .append(round2(px)).append(',')
+                    .append(round2(py)).append(',')
+                    .append(round2(pz)).append(',')
+                    .append(round1(ry)).append(',')
+                    .append(round2(vx)).append(',')
+                    .append(round2(vy)).append(',')
+                    .append(round2(vz)).append(']');
         }
     }
 
@@ -104,14 +110,21 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
     private final ConcurrentHashMap<Integer, Map<Integer, Long>> visibleVersions = new ConcurrentHashMap<>();
 
     public AoiNearestSyncHandler() {
-        this(DEFAULT_CELL_SIZE, DEFAULT_ENTER_LIMIT, DEFAULT_EXIT_LIMIT, DEFAULT_MAX_SEARCH_RINGS);
+        this(DEFAULT_CELL_SIZE, DEFAULT_ENTER_LIMIT, DEFAULT_EXIT_LIMIT,
+                DEFAULT_MAX_SEARCH_RINGS, DEFAULT_IDLE_TIMEOUT_MS);
     }
 
     public AoiNearestSyncHandler(float cellSize, int enterLimit, int exitLimit, int maxSearchRings) {
+        this(cellSize, enterLimit, exitLimit, maxSearchRings, DEFAULT_IDLE_TIMEOUT_MS);
+    }
+
+    public AoiNearestSyncHandler(float cellSize, int enterLimit, int exitLimit,
+            int maxSearchRings, long idleTimeoutMs) {
         this.cellSize = Math.max(1.0f, cellSize);
         this.enterLimit = Math.max(1, enterLimit);
         this.exitLimit = Math.max(this.enterLimit, exitLimit);
         this.maxSearchRings = Math.max(1, maxSearchRings);
+        this.idleTimeoutMs = Math.max(5_000L, idleTimeoutMs);
     }
 
     @Override
@@ -129,7 +142,8 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         String name = extractPlayerName(createPacket, uid);
 
         long cellKey = cellKeyOf(px, pz);
-        PlayerSnapshot snap = new PlayerSnapshot(uid, name, px, py, pz, ry, vel[0], vel[1], vel[2], cellKey);
+        long nowMs = System.currentTimeMillis();
+        PlayerSnapshot snap = new PlayerSnapshot(uid, name, px, py, pz, ry, vel[0], vel[1], vel[2], cellKey, nowMs);
 
         PlayerSnapshot old = snapshots.put(uid, snap);
         if (old != null && old.cellKey != cellKey) {
@@ -138,10 +152,6 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         addToCell(cellKey, uid);
         visibleVersions.computeIfAbsent(uid, k -> new ConcurrentHashMap<>());
         session.registerPlayer(uid, createPacket, sender);
-
-        // 注意：千人同屏模式下不在此广播 CreatePlayer，交由 20Hz onTick 增量下发 enter
-        log.info("MatchRelay[{}] player joined: cid={}, uid={}, sessionOnline={}",
-                getMode().getKey(), session.getCid(), uid, session.getOnlineCount());
     }
 
     @Override
@@ -165,6 +175,7 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             snap.vx = vel[0];
             snap.vy = vel[1];
             snap.vz = vel[2];
+            snap.lastActiveMs = System.currentTimeMillis();
 
             long newCellKey = cellKeyOf(px, pz);
             long oldCellKey = snap.cellKey;
@@ -178,6 +189,10 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         }
 
         if (msgType == Util.msgType.PlayerOperat || msgType == Util.msgType.PlayerCompleteGame) {
+            PlayerSnapshot snap = snapshots.get(uid);
+            if (snap != null) {
+                snap.lastActiveMs = System.currentTimeMillis();
+            }
             relayToObservers(session, uid, rawJson);
         }
     }
@@ -191,21 +206,19 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         visibleVersions.remove(uid);
         session.unregisterPlayer(uid);
 
-        // 立即向正在观看该玩家的观察者推送 leave
-        JSONObject leavePacket = new JSONObject();
-        leavePacket.set("msg_type", Util.msgType.AoiSnapshot);
-        leavePacket.set("cid", session.getCid());
-        leavePacket.set("ts", System.currentTimeMillis());
-        JSONArray leaveArr = new JSONArray();
-        leaveArr.add(uid);
-        leavePacket.set("l", leaveArr);
-        String leaveJson = leavePacket.toString();
+        StringBuilder sb = JSON_BUF.get();
+        sb.setLength(0);
+        sb.append("{\"msg_type\":").append(Util.msgType.AoiSnapshot)
+                .append(",\"cid\":").append(session.getCid())
+                .append(",\"ts\":").append(System.currentTimeMillis())
+                .append(",\"l\":[").append(uid).append("]}");
+        String leaveJson = sb.toString();
 
+        ConcurrentHashMap<Integer, RelaySender> senders = session.getSenders();
         for (Map.Entry<Integer, Map<Integer, Long>> entry : visibleVersions.entrySet()) {
             Map<Integer, Long> watched = entry.getValue();
             if (watched.remove(uid) != null) {
-                RelaySender observerSender = session.getSenders().get(entry.getKey());
-                MatchSyncSession.safeSend(observerSender, leaveJson);
+                MatchSyncSession.safeSend(senders.get(entry.getKey()), leaveJson);
             }
         }
     }
@@ -217,10 +230,18 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         }
 
         long now = System.currentTimeMillis();
+        sweepIdleZombies(session, now);
+        if (session.isEmpty() || snapshots.isEmpty()) {
+            return;
+        }
         int cid = session.getCid();
         ConcurrentHashMap<Integer, RelaySender> senders = session.getSenders();
         List<DistCandidate> candidates = new ArrayList<>(64);
         Set<Integer> visited = new HashSet<>(64);
+        List<PlayerSnapshot> enters = new ArrayList<>(enterLimit);
+        List<PlayerSnapshot> updates = new ArrayList<>(exitLimit);
+        List<Integer> leaves = new ArrayList<>(16);
+        StringBuilder sb = JSON_BUF.get();
 
         for (Map.Entry<Integer, RelaySender> entry : senders.entrySet()) {
             int observerUid = entry.getKey();
@@ -233,12 +254,14 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             Map<Integer, Long> oldVisible = visibleVersions.computeIfAbsent(observerUid, k -> new ConcurrentHashMap<>());
             candidates.clear();
             visited.clear();
+            enters.clear();
+            updates.clear();
+            leaves.clear();
 
             collectCandidates(observerUid, selfSnap.px, selfSnap.pz, candidates, visited);
             candidates.sort(Comparator.comparingDouble(c -> c.distSq));
 
             Set<Integer> nextVisible = new HashSet<>(enterLimit + 8);
-            // 1) 迟滞缓冲：已可见玩家只要还在 exitLimit 名以内就继续保留
             int rankLimitForKeep = Math.min(exitLimit, candidates.size());
             for (int i = 0; i < rankLimitForKeep && nextVisible.size() < exitLimit; i++) {
                 int candUid = candidates.get(i).uid;
@@ -246,16 +269,11 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
                     nextVisible.add(candUid);
                 }
             }
-            // 2) 用最近候选人补足到 enterLimit
             for (int i = 0; i < candidates.size() && nextVisible.size() < enterLimit; i++) {
                 nextVisible.add(candidates.get(i).uid);
             }
 
-            JSONArray enterArr = null;
-            JSONArray updateArr = null;
-            JSONArray leaveArr = null;
             Map<Integer, Long> nextVersions = new HashMap<>(nextVisible.size() * 2);
-
             for (int targetUid : nextVisible) {
                 PlayerSnapshot targetSnap = snapshots.get(targetUid);
                 if (targetSnap == null) {
@@ -264,49 +282,82 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
                 long curVer = targetSnap.version.get();
                 Long prevVer = oldVisible.get(targetUid);
                 if (prevVer == null) {
-                    if (enterArr == null) {
-                        enterArr = new JSONArray();
-                    }
-                    enterArr.add(targetSnap.toEnterArray());
+                    enters.add(targetSnap);
                 } else if (curVer != prevVer) {
-                    if (updateArr == null) {
-                        updateArr = new JSONArray();
-                    }
-                    updateArr.add(targetSnap.toUpdateArray());
+                    updates.add(targetSnap);
                 }
                 nextVersions.put(targetUid, curVer);
             }
 
             for (int prevUid : oldVisible.keySet()) {
                 if (!nextVisible.contains(prevUid)) {
-                    if (leaveArr == null) {
-                        leaveArr = new JSONArray();
-                    }
-                    leaveArr.add(prevUid);
+                    leaves.add(prevUid);
                 }
             }
 
             oldVisible.clear();
             oldVisible.putAll(nextVersions);
 
-            if (enterArr == null && updateArr == null && leaveArr == null) {
+            if (enters.isEmpty() && updates.isEmpty() && leaves.isEmpty()) {
                 continue;
             }
 
-            JSONObject packet = new JSONObject();
-            packet.set("msg_type", Util.msgType.AoiSnapshot);
-            packet.set("cid", cid);
-            packet.set("ts", now);
-            if (enterArr != null) {
-                packet.set("e", enterArr);
+            sb.setLength(0);
+            sb.append("{\"msg_type\":").append(Util.msgType.AoiSnapshot)
+                    .append(",\"cid\":").append(cid)
+                    .append(",\"ts\":").append(now);
+
+            if (!enters.isEmpty()) {
+                sb.append(",\"e\":[");
+                for (int i = 0; i < enters.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    enters.get(i).appendEnter(sb);
+                }
+                sb.append(']');
             }
-            if (updateArr != null) {
-                packet.set("u", updateArr);
+            if (!updates.isEmpty()) {
+                sb.append(",\"u\":[");
+                for (int i = 0; i < updates.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    updates.get(i).appendUpdate(sb);
+                }
+                sb.append(']');
             }
-            if (leaveArr != null) {
-                packet.set("l", leaveArr);
+            if (!leaves.isEmpty()) {
+                sb.append(",\"l\":[");
+                for (int i = 0; i < leaves.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(leaves.get(i));
+                }
+                sb.append(']');
             }
-            MatchSyncSession.safeSend(observerSender, packet.toString());
+            sb.append('}');
+
+            MatchSyncSession.safeSend(observerSender, sb.toString());
+        }
+    }
+
+    private void sweepIdleZombies(MatchSyncSession session, long now) {
+        if (now - lastZombieSweepMs < ZOMBIE_SWEEP_INTERVAL_MS) {
+            return;
+        }
+        lastZombieSweepMs = now;
+        List<Integer> zombies = null;
+        for (PlayerSnapshot snap : snapshots.values()) {
+            if (now - snap.lastActiveMs > idleTimeoutMs) {
+                if (zombies == null) {
+                    zombies = new ArrayList<>();
+                }
+                zombies.add(snap.uid);
+            }
+        }
+        if (zombies != null) {
+            for (int zUid : zombies) {
+                log.info("MatchRelay[{}] evicting idle zombie: cid={}, uid={}",
+                        getMode().getKey(), session.getCid(), zUid);
+                onPlayerLeave(session, zUid);
+                session.notifyPlayerEvicted(zUid);
+            }
         }
     }
 
@@ -315,7 +366,6 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
         int cx = cellCoord(ox);
         int cz = cellCoord(oz);
 
-        // 先扫自身格 + 周围 8 格；若候选人不足 enterLimit 且场内人更多，则逐环扩圈（最多 maxSearchRings）
         int totalOthers = Math.max(0, snapshots.size() - 1);
         for (int ring = 0; ring <= maxSearchRings; ring++) {
             for (int dx = -ring; dx <= ring; dx++) {
@@ -346,7 +396,6 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             }
         }
 
-        // 若场景极端稀疏导致扩圈后仍未找到，回退扫全表保证至少能看见最近的人
         if (out.isEmpty() && totalOthers > 0) {
             for (PlayerSnapshot snap : snapshots.values()) {
                 if (snap.uid == observerUid || !visited.add(snap.uid)) {
@@ -421,6 +470,29 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             }
         }
         return "Player_" + uid;
+    }
+
+    private static void appendJsonString(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        sb.append('"');
     }
 
     private static double round2(float v) {

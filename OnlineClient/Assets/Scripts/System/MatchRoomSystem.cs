@@ -21,12 +21,13 @@ public interface IMatchRoomSystem : ISystem {
 
 public class MatchRoomSystem : AbstractSystem, IMatchRoomSystem {
     private void MatchRoomConnect(Action succ) {
-        this.GetSystem<INetworkSystem>().Connect(RequestUrl.matchRoomWSUrl, RequestUrl.kcpMatchRoomUrl,
-            RequestUrl.matchRoomKCPPort);
-        this.GetSystem<INetworkSystem>().ConnectSuccAction = () => {
+        var net = this.GetSystem<INetworkSystem>();
+        net.ConnectSuccAction = () => {
             Debug.Log("MatchRoom Connect Succ");
             succ?.Invoke();
         };
+        net.Connect(RequestUrl.matchRoomWSUrl, RequestUrl.kcpMatchRoomUrl,
+            RequestUrl.matchRoomKCPPort);
     }
 
     public void MatchRoomCreate() {
