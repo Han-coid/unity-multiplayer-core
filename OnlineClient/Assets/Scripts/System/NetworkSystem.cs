@@ -68,6 +68,7 @@ public class NetworkSystem : AbstractSystem, INetworkSystem {
 #if !UNITY_WEBGL
                 curSocketSystem = this.GetSystem<IKCPSystem>();
 #else
+                netType = NetType.WebSocket;
                 curSocketSystem = this.GetSystem<IWebSocketSystem>();
 #endif
             } else {

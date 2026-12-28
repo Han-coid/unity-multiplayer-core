@@ -37,6 +37,7 @@ D:\new_online_core
 │   ├── Assets/Scripts/                   # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs            # QFramework 架构注册中心
 │   │   ├── System/  Model/  Command/  Event/  Query/
+│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等 9 个脚本）
 │   │   ├── Game/                         # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                           # UIPenal 基类、I18NText、Match/MatchNet.cs
 │   │   └── Utility/                      # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
@@ -46,6 +47,7 @@ D:\new_online_core
 │   └── Assets/Editor/                    # FrameworkSetupBuilder / BuildHelper / ApplicationBuilder
 ├── OnlineServer/  (target/online_server.jar, src/main/resources/data.sql)
 ├── OnlineAdmin/   (online-admin-dist.tar.gz)
+├── tools/         (aoi_stress_test.py 千人同屏 AOI 压测机器人脚本)
 ├── README.md
 └── USAGE_GUIDE.md
 ```
@@ -119,7 +121,12 @@ flowchart TD
 ```text
 [Socket 后台线程] WebSocketSystem / KCPManager 收到文本
       → JsonMapper.ToObject
-      → INetworkSystem.RespondAction(json)  （lock MsgLock 按 msg_type 入队）
+      → INetworkSystem.RespondAction(json)
+         ├─ 局内消息先经 IMatchSyncSystem.HandleMessage(msgType, json)
+         │    ├─ 返回 true（已消费/抑制，如 AoiSnapshot 进入 AoiNearestSyncModule 独立队列）
+         │    │     → [Unity 主线程] MatchNet.Update → IMatchSyncSystem.Tick 消费并驱动对象池增删改
+         │    └─ 返回 false → lock MsgLock 按 msg_type 入默认队列
+         └─ 房间消息直接 lock MsgLock 入默认队列
 [Unity 主线程] NetworkController.FixedUpdate
       → 锁内一次性排空全部队列到缓冲列表
       → 锁外分发：
@@ -351,7 +358,7 @@ flowchart TD
 | `void OnOperateSubmitted(ControllerType, int value, string payload)` | 由 `ExecuteOperateCommand` 调用，决定是否/如何上行操作 |
 | `bool HandleMessage(MsgType msgType, JsonData rawMsg)` | 由 `NetworkSystem.RespondAction` 调用；返回 `true` 表示已消费或抑制，不再入默认队列 |
 
-内置 3 个同步模块：
+内置 4 个同步模块：
 
 | 模式（`MatchSyncMode`） | 实现类 | 服务端策略 | 定时 `PlayerState` | `PlayerOperat` | 适用场景 |
 |---|---|---|:-:|:-:|---|
@@ -695,6 +702,9 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `PlayerOperatMsg` | `int cid, int uid, ControllerType controllerType, int value, string payload, long timestamp` |
 | `PlayerDelMsg` | `int cid, int uid, long timestamp` |
 | `PlayerCompleteMsg` | `int cid, int uid, long completeTime`（注：`DataParseSystem.ParsePlayerCompleteMsg` 中以 `(int)jsonData["complete_time"]` 解析后赋值） |
+| `AoiSnapshotMsg` | `int cid, long timestamp, List<AoiEnterEntry> enter, List<AoiUpdateEntry> update, List<int> leave`（位于 `Sync/AoiSnapshotMsg.cs`，提供 `Parse(JsonData)`） |
+| `AoiEnterEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity, string name`（紧凑数组 `e` 单项） |
+| `AoiUpdateEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity`（紧凑数组 `u` 单项） |
 
 ---
 
@@ -702,7 +712,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 
 ### 5.1 HTTP（BaseURL：`http://<host>:8081/OnlineServer/`）
 
-返回格式统一为 `{"code":200,"data":{...}}`，失败时 `{"code":xxx,"error":"..."}`。`v2/*` 需 Header `Authorization: <token>`。
+返回格式由 `Result.java` 统一封装为 `{"success":true,"code":200,"msg":"...","data":{...},"timestamp":...}`，失败时 `{"success":false,"code":xxx,"msg":"...","data":null,"timestamp":...}`。`v2/*` 需 Header `Authorization: <token>`。
 
 | 接口 | 请求 | 返回 data |
 |---|---|---|
@@ -732,7 +742,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 5 | MatchRoomStatus | `room_id, uid` → 返回 `data:[{uid, member_name, is_house_owner}]` |
 | 6 | MatchRoomExit | `room_id, uid, is_house_owner` → 返回 `data:{exit_uid, players}` |
 | 7 | MatchRoomStart | `room_id, uid, cid, scene_id, limit_time, token` → 返回 `data:{cid, class_name, scene_id, limit_time, start_time, enroll_time}` |
-| 0 | CreatePlayer | `cid, uid, pos_x/y/z, rot_x/y/z, velocity("x,y,z"), timestamp, user_info{name, uid}` |
+| 0 | CreatePlayer | `cid, uid, sync_mode(可选), pos_x/y/z, rot_x/y/z, velocity("x,y,z"), timestamp, user_info{name, uid}` |
 | 1 | PlayerState | `cid, uid, pos_x/y/z, rot_x/y/z, velocity, timestamp` |
 | 2 | DelPlayer | `cid, uid, timestamp`（断线时服务端自动广播） |
 | 8 | PlayerOperat | `cid, uid, controller_type, value, payload, timestamp` |
@@ -934,3 +944,7 @@ public class QuickMoveTest : MonoBehaviour, IController {
 - [ ] **加固密码存储**：当前账号密码为简单 MD5 / 明文比对，生产环境建议升级为加盐慢哈希（如 BCrypt）。
 - [ ] **补齐局内通道鉴权**：目前房间通道校验了 JWT，但 `MatchRelayService` 局内长连接通道未二次校验 JWT，生产环境建议补上 Token 校验防止伪造 `uid` 进场发包。
 - [ ] **修改默认管理后台密码**：上线前务必修改 `admin_users` 表中默认账号 `admin / 123456` 的密码。
+- [ ] **补齐后台接口管理员权限校验**：`/v2/Background/*` 目前仅通过 `TokenFilter` 校验了有效 JWT，未区分管理员与普通玩家角色，生产环境需增加管理员身份校验防止越权调用。
+- [ ] **对齐 Token 失效 HTTP 状态码与管理后台拦截器**：`TokenFilter` 当前在 Token 缺失/失效时返回 HTTP `405`，导致 `OnlineAdmin/src/utils/request.js` 中 `203/204` 自动重登逻辑失效，生产环境建议统一返回 HTTP `401` 并在前端 error 拦截器中处理。
+- [ ] **修正生产 CORS 响应头冲突**：`CORSFilter.java` 同时输出 `Access-Control-Allow-Origin: *` 与 `Access-Control-Allow-Credentials: true`，生产环境需改为具体白名单域名。
+- [ ] **替换生产数据源配置**：`application-prod.properties` 当前仍与 `dev` 相同，上线前需替换为真实生产数据库地址与最小权限账号。
