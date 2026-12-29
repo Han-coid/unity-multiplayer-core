@@ -1,137 +1,128 @@
-# OnlineFramework Core — 纯净无演示版 Unity 全栈联机框架
+# OnlineFramework Core
 
-本仓库是从演示版（D:\new_online）进一步剥离全部演示 UI、大厅/房间/结算面板、Cube 竞技场场景及 FireBall 示例技能资源后提炼出的 **纯净底层联机底座（Headless Core）**，专为新项目从零接入自身业务 UI 与玩法实体而设计。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Unity](https://img.shields.io/badge/Unity-2022.3%20LTS-black.svg)](https://unity.com/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-2.7.1-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Java](https://img.shields.io/badge/Java-17-orange.svg)](https://openjdk.org/)
 
----
+一套**纯净无 Demo（Headless Core）**的 Unity 全栈多人联机框架底座（**Unity 客户端 + Spring Boot 服务端 + Vue 管理后台**）。  
+剥离了全部示例 UI、演示场景与具体玩法资源，专注于提供开箱即用的账号鉴权、跨协议房间匹配、**可插拔局内同步模块**（含千人同屏 AOI 原型）、以及 HybridCLR + Addressables 双热更新链路，方便新项目直接接入自身业务。
 
-## 一、目录结构
-
-`	ext
-D:\new_online_core
-├── OnlineClient/      # Unity 2022.3.62f2 纯净客户端核心底座（无任何 Demo UI / 场景 / 示例技能资源）
-├── OnlineServer/      # Spring Boot 2.7.1 服务端（JWT 鉴权 + WebSocket/KCP 跨协议房间与实时同步中继）
-├── OnlineAdmin/       # Vue + Element UI 后台管理端（仪表盘、用户、版本强更、Addressables 热更、权限）
-└── README.md          # 纯框架架构说明与业务接入 API 指南
-`
+> 完整 API 字典、接入步骤、打包实操与上线安全清单请参阅：**[USAGE_GUIDE.md](./USAGE_GUIDE.md)**
 
 ---
 
-## 二、纯框架版保留与剥离边界
+## 核心特性
 
-### 1. 已剥离的全部演示 Demo 内容
-- **全部演示 UI 页面与美术资源**：移除 LoginUI、RegisterUI、DownloadResUI、HomepageUI、ProfileUI、SettingsUI、MatchRoomUI、MatchGameUI、CommonGameUI、InputSystemPanel、GameResultUI、WarningAlert、InfoConfirmAlert、LoadingUI 及其全部贴图（Sprites/、Textures/）、UI 动画（Anim/）与 UIPage Addressables 分组。
-- **全部演示场景与 Cube 实体预制体**：移除 Index.unity、Loading.unity、Game.unity（含竞技场地面/围墙/绿色终点区/Cinemachine 跟随组）、Test 烘焙数据及 MPlayer.prefab / Materials/Demo。仅保留唯一的框架启动场景 Assets/Scenes/Bootstrap.unity。
-- **示例技能资源与玩家硬编码绑定**：移除 FireBall.prefab、ire.prefab、FireBall.png、Materials/Skill、Materials/VFX，将 Assets/AB/Skill/SkillData.json 清空为 { "skillArray": [] }，并解除 MPlayer 与 ISkillCharacter / 物理移动 / 变色 / 触碰终点的耦合。
-- **服务端演示种子数据**：移除 data.sql 中预置的演示玩家 Player1~4 及演示对局结算记录，仅保留纯净表结构、超管账号（dmin / 123456）与基础版本/热更开关配置。
+- **纯净底座（Headless Core）**：客户端仅保留唯一启动场景 `Bootstrap.unity` 与核心框架代码，零演示 UI/模型污染。
+- **WebSocket / KCP 跨协议互通**：客户端可按需切换 WebSocket 或 KCP；服务端房间（`RoomManagerService`）与局内（`MatchRelayService`）均支持 WS 与 KCP 客户端同房/同局互通。
+- **可插拔局内同步架构**：客户端 `IMatchSyncSystem` 与服务端 `MatchSyncHandler` 彻底与底层传输解耦，内置 **4 种同步模块**，支持运行时切换与自定义扩展：
 
-### 2. 完整保留的核心框架能力
-- **三通道底层网络层**：
-  - INetworkSystem：基于 UniTask 的 HTTP + JWT Get / Post / EnterRoom / GetUserInfo，以及线程安全的双缓冲收包队列。
-  - IWebSocketSystem / IKCPSystem：WebSocket 与 KCP 双传输协议无缝切换，支持断线自动重连，且服务端支持 **WebSocket 客户端与 KCP 客户端同房匹配及同场次实时同步**。
-- **房间信令与局内双轨同步核心**：
-  - IMatchRoomSystem：建房（MatchRoomCreate）、加房（MatchRoomJoin）、成员状态同步（MatchRoomStatus）、退房/解散（MatchRoomEixt）、统一时间戳开局（MatchRoomStart）。
-  - MatchNet + IPlayerManagerSystem + PlayerController + MPlayer（纯虚基类）：支持进场注册（CreatePlayer）、周期性位置/欧拉角旋转/三维速度快照平滑插值（PlayerState）、即时操作指令与自定义 payload 广播（PlayerOperat）、退场销毁（DelPlayer）及结算通知（PlayerCompleteGame）。
-- **通用客户端工程基建**：
-  - QFramework 四层架构（OnlineFramework : Architecture<OnlineFramework>）
-  - AddressableSystem + HybridCLR（InitDllCommand + HotUpdate.dll.bytes 代码/资源双热更链路）
-  - UIController / IUISystem（泛化为按字符串 pageKey / Addressables 地址动态加载的分层 Canvas 容器，零硬编码页面枚举）
-  - SkillSystem（完整保留 MOBASkill 技能管理器、选择器、释放器与效果接口框架代码，业务可按需挂载扩展）
-  - I18NSystem、SoundSystem、VibrationSystem、GuidanceSystem、GameHelper（日志监控工具）。
+| 模式（客户端 / 服务端） | 定时状态 | 操作事件 | 适用场景 |
+| --- | :---: | :---: | --- |
+| `RelayStateOp` / `RELAY_STATE_OP`（默认） | 10 Hz | 开启 | 竞速、跑酷、轻度 3D 移动原型 |
+| `StateSnapshot` / `STATE_SNAPSHOT` | 10 Hz（后入场补发快照） | 抑制 | 自由漫游、展厅、观战 |
+| `TurnBased` / `TURN_BASED` | 关闭 | 开启 | 棋牌、卡牌、战棋、低频协作 |
+| `AoiNearest` / `AOI_NEAREST` | 20 Hz 紧凑数组合包 | 仅发给可见观察者 | 千人同屏原型（九宫格 20m、进入 25 / 移出 32 迟滞缓冲、30s 僵尸剔除、客户端对象池） |
+
+- **千人同屏 AOI 实测基准**：`AOI_NEAREST` 配合 `MatchWebSocket` 有界非阻塞异步发送队列与 `StringBuilder` 直写合包，经配套压测脚本 `tools/aoi_stress_test.py` 实测（1000 并发连接、10 Hz 上报）：**零报错不断流**，平均下行带宽 **~4.5 MB/s（~36 Mbps）**，峰值可见人数稳定控制在 **26（≤ 32）**。
+- **双热更新与通用基建**：集成 QFramework、Addressables、HybridCLR、多语言（I18N）、音频/震动、新手引导与通用 `MOBASkill` 技能框架代码。
 
 ---
 
-## 三、客户端纯事件驱动接入指南（API 速查）
+## 目录结构与端口
 
-### 1. 监听框架启动就绪
-从 Assets/Scenes/Bootstrap.unity 启动后，Launch 状态机自动完成网络初始化、版本强更检查、HotUpdate.dll 加载、Addressables 热更与多语言加载，完成后派发 FrameworkReadyEvent：
+```text
+.
+├── OnlineClient/                     # Unity 2022.3 LTS 客户端核心底座
+│   ├── Assets/Scenes/Bootstrap.unity # 唯一框架启动场景
+│   ├── Assets/Scripts/               # 框架核心（Main.asmdef）
+│   │   ├── OnlineFramework.cs        # QFramework 架构注册中心
+│   │   ├── Sync/                     # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等）
+│   │   ├── System/ Model/ Command/ Event/ Query/
+│   │   ├── Game/                     # Launch / NetworkController / UIController / PlayerController / MPlayer
+│   │   ├── UI/                       # UIPenal 基类、I18NText、Match/MatchNet.cs
+│   │   └── Utility/                  # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
+│   ├── Assets/HotUpdate/             # HybridCLR 热更程序集源码
+│   ├── Assets/AB/                    # Addressables 资源模板
+│   └── Assets/Editor/                # 构建与热更菜单工具
+├── OnlineServer/                     # Spring Boot 2.7.1 + Java 17 服务端
+├── OnlineAdmin/                      # Vue + Element UI 管理后台
+├── tools/
+│   └── aoi_stress_test.py            # AOI 千人同屏并发压测机器人脚本
+├── USAGE_GUIDE.md                    # 完整使用手册 & API 参考
+├── THIRD_PARTY_NOTICES.md            # 第三方开源组件许可清单
+└── LICENSE                           # MIT License
+```
 
-`csharp
-using QFramework;
-using UnityEngine;
-
-public class MyGameBootstrap : MonoBehaviour, IController {
-    private void Awake() {
-        this.RegisterEvent<FrameworkReadyEvent>(OnFrameworkReady)
-            .UnRegisterWhenGameObjectDestroyed(gameObject);
-        this.RegisterEvent<ForceUpdateRequiredEvent>(e => {
-            Debug.LogWarning("需要强制更新，下载地址: " + e.downloadUrl);
-        }).UnRegisterWhenGameObjectDestroyed(gameObject);
-    }
-
-    private void OnFrameworkReady(FrameworkReadyEvent e) {
-        // 框架初始化完毕，展示你自己的登录 UI 或直接调用登录命令
-        this.SendCommand(new LoginCommand("my_user", "123456", isRemember: true));
-    }
-
-    public IArchitecture GetArchitecture() => OnlineFramework.Interface;
-}
-`
-
-### 2. 账号认证（HTTP + JWT）
-- **注册**：	his.SendCommand(new RegisterCommand(userName, password));
-  - 事件回调：RegisterSuccEvent / RegisterFailEvent(code, message)
-- **登录**：	his.SendCommand(new LoginCommand(userName, password, isRemember));
-  - 事件回调：LoginSuccEvent / LoginFailEvent(code, message)
-- **修改密码**：	his.SendCommand(new ChangePasswordCommand(newPassword));
-  - 事件回调：ChangePasswordResultEvent(success, code, message)
-
-### 3. 房间匹配（WebSocket / KCP）
-`csharp
-// 1. 设置 4 位或自定义房间号并发起建房 / 加房
-this.GetModel<IMatchModel>().RoomId.Value = "1001";
-this.GetSystem<IMatchRoomSystem>().MatchRoomCreate(); // 或 MatchRoomJoin()
-
-// 2. 订阅房间事件
-this.RegisterEvent<MatchRoomCreateOrJoinSuccEvent>(e => {
-    this.GetSystem<IMatchRoomSystem>().MatchRoomStatus();
-});
-this.RegisterEvent<MatchRoomUpdateStatusEvent>(e => {
-    var members = this.GetModel<IMatchModel>().MemberInfoDic; // 当前房间成员列表
-});
-this.RegisterEvent<MatchRoomStartEvent>(async e => {
-    var matchInfo = this.GetModel<IMatchModel>().SelectInfo.Value;
-    bool ok = await this.GetSystem<INetworkSystem>().EnterRoom(GameType.Match, matchInfo.cid);
-    if (ok) {
-        this.SendCommand(new EnterMatchCommand(matchInfo, autoLoadScene: false));
-        // 加载你自己的战斗场景，并在场景中挂载 MatchNet 与 PlayerController（或其子类）
-    }
-});
-`
-
-### 4. 扩展自定义局内同步实体
-继承 MPlayer 重写 OnOperate / OnCustomOperate，把预制体赋给场景中 PlayerController.mPlayerPrefab，并在场景挂载 MatchNet 即可自动建立局内实时同步：
-
-`csharp
-public class MyHeroEntity : MPlayer {
-    public override void OnOperate(ControllerType type, int value, string payload) {
-        base.OnOperate(type, value, payload); // 自动更新 hInput / vInput 并触发事件
-        if (type == ControllerType.Jump && value > 0) {
-            // 执行你的角色跳跃逻辑
-        }
-    }
-
-    public override void OnCustomOperate(int opCode, string payload) {
-        // 处理全网同步的自定义业务指令 JSON/字符串负载
-    }
-}
-
-// 本地发送任意操作或自定义指令（框架自动同步给同场次所有 WebSocket/KCP 玩家）：
-int selfUid = this.GetModel<IUserModel>().Uid.Value;
-this.SendCommand(new ExecuteOperateCommand(selfUid, ControllerType.Custom, opCode: 101, payload: "{\"skill\":1}"));
-`
+| 端口 | 协议 | 用途 |
+| --- | --- | --- |
+| `8081` | TCP | HTTP 接口 + WebSocket（上下文路径 `/OnlineServer`） |
+| `50001` | UDP | KCP 局内同步通道 |
+| `50002` | UDP | KCP 房间信令通道 |
+| `9528` | TCP | 后台管理端（开发/Nginx） |
 
 ---
 
-## 四、三端构建与启动
+## 快速开始
 
-1. **服务端（OnlineServer）**：
-   - MySQL 执行 OnlineServer/src/main/resources/data.sql 初始化纯净库表。
-   - 在 OnlineServer 目录执行 ./mvnw spring-boot:run（或 mvn clean package -DskipTests 构建 	arget/online_server.jar）。
-2. **后台管理端（OnlineAdmin）**：
-   - 开发运行：
-pm install --legacy-peer-deps && npm run dev（访问 http://localhost:9528，账号 dmin / 123456）。
-   - 生产打包：
-pm run build:prod（已内置生产包 online-admin-dist.tar.gz）。
-3. **客户端编辑器工具（OnlineClient）**：
-   - 使用 **Unity 2022.3.62f2** 打开 D:\new_online_core\OnlineClient。
-   - 顶部菜单 Build -> Setup Headless Core & Rebuild HotUpdate 可随时一键重建纯净 Bootstrap.unity 与 HotUpdate.dll.bytes。
+### 1. 服务端（`OnlineServer`）
+- 环境要求：**JDK 17**、**MySQL 8.x**（或 5.7+）。
+- 在 MySQL 中创建数据库 `online_framework` 并导入 `OnlineServer/src/main/resources/data.sql`。
+- 配置数据库连接（或通过启动参数覆盖）并运行：
+
+```bash
+cd OnlineServer
+./mvnw clean package -DskipTests
+java -jar target/online_server.jar \
+  --spring.datasource.username=online_app \
+  --spring.datasource.password=123456
+```
+
+### 2. 管理后台（`OnlineAdmin`）
+```bash
+cd OnlineAdmin
+npm install --legacy-peer-deps
+npm run dev
+# 访问 http://localhost:9528 （默认管理员账号 admin / 123456，上线前务必修改）
+```
+
+### 3. 客户端（`OnlineClient`）
+- 使用 **Unity 2022.3.62f2**（或同系列 2022.3 LTS）打开 `OnlineClient/` 目录。
+- 按环境修改 `Assets/Scripts/Utility/Util.cs` 中的服务端地址，打开 `Assets/Scenes/Bootstrap.unity` 即可运行。
+- 切换局内同步模式只需一行代码（进局建连前设置，`CreatePlayer` 会自动同步给服务端）：
+
+```csharp
+this.GetModel<IGameModel>().SyncMode.Value = MatchSyncMode.AoiNearest; // RelayStateOp / StateSnapshot / TurnBased / AoiNearest
+```
+
+### 4. 运行 AOI 压测机器人
+```bash
+pip install websockets
+python tools/aoi_stress_test.py \
+  --url ws://127.0.0.1:8081/OnlineServer/websocket/MatchWebSocket \
+  --bots 200 --duration 15 --radius 60 --hz 10 --ramp 3
+```
+
+---
+
+## 生产上线提醒
+
+本仓库默认配置面向本地/内网快速联调，部署到公网生产环境前请务必完成 [USAGE_GUIDE.md 第八章](./USAGE_GUIDE.md#八架构边界与上线前安全检查清单) 中的安全检查项（包括替换硬编码 `jwtKey` / `jasypt` 密钥、补齐局内通道与后台接口鉴权、升级密码哈希、修改默认后台密码及配置正式数据源/CORS 白名单）。
+
+---
+
+## 文档与合规
+
+- 完整使用手册与 API 参考：[USAGE_GUIDE.md](./USAGE_GUIDE.md)
+- 第三方组件许可清单：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- 开源协议：[LICENSE](./LICENSE)
+
+---
+
+## 开源协议与致谢
+
+本项目基于 **[TastSong/CrazyCar](https://github.com/TastSong/CrazyCar)**（MIT License）进行架构剥离与二次开发，遵循 **MIT License** 开源。
+
+感谢以下优秀开源项目对本框架的支持：
+[CrazyCar](https://github.com/TastSong/CrazyCar) · [QFramework](https://github.com/liangxiegame/QFramework) · [HybridCLR](https://github.com/focus-creative-games/hybridclr) · [UniTask](https://github.com/Cysharp/UniTask) · [UnityWebSocket](https://github.com/psygames/UnityWebSocket) · [vue-element-admin](https://github.com/PanJiaChen/vue-element-admin) · [Spring Boot](https://spring.io/projects/spring-boot) · [MyBatis-Plus](https://github.com/baomidou/mybatis-plus) · [Hutool](https://github.com/dromara/hutool)

@@ -1,7 +1,6 @@
 # OnlineFramework Core（纯联机框架无 Demo 版）使用手册 & 完整 API 参考
 
-> **工程根目录**：`D:\new_online_core`（完整演示参考版位于 `D:\new_online`）
-> **组成**：Unity 2022.3.62f2 客户端（`OnlineClient`）+ Spring Boot 2.7.1 服务端（`OnlineServer`）+ Vue 2 后台（`OnlineAdmin`）
+>**组成**：Unity 2022.3.62f2 客户端（`OnlineClient`）+ Spring Boot 2.7.1 服务端（`OnlineServer`）+ Vue 2 后台（`OnlineAdmin`）
 > **网络能力**：HTTP + JWT / WebSocket / KCP 三通道，WebSocket 与 KCP 客户端可同房互通。
 
 ---
