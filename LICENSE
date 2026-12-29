@@ -1,6 +1,11 @@
 MIT License
 
+<<<<<<< HEAD
 Copyright (c) 2026 Elias
+=======
+Copyright (c) 2021 TastSong (Original project: CrazyCar, https://github.com/TastSong/CrazyCar)
+Copyright (c) 2026 OnlineFramework Core Contributors
+>>>>>>> origin/master
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
