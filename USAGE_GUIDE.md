@@ -30,13 +30,13 @@
 ## 一、目录结构与端口
 
 ```text
-D:\new_online_core
+.
 ├── OnlineClient/
 │   ├── Assets/Scenes/Bootstrap.unity     # 唯一启动引导场景
 │   ├── Assets/Scripts/                   # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs            # QFramework 架构注册中心
 │   │   ├── System/  Model/  Command/  Event/  Query/
-│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等 9 个脚本）
+│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等 10 个脚本）
 │   │   ├── Game/                         # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                           # UIPenal 基类、I18NText、Match/MatchNet.cs
 │   │   └── Utility/                      # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
@@ -47,6 +47,8 @@ D:\new_online_core
 ├── OnlineServer/  (target/online_server.jar, src/main/resources/data.sql)
 ├── OnlineAdmin/   (online-admin-dist.tar.gz)
 ├── tools/         (aoi_stress_test.py 千人同屏 AOI 压测机器人脚本)
+├── LICENSE
+├── THIRD_PARTY_NOTICES.md
 ├── README.md
 └── USAGE_GUIDE.md
 ```
@@ -758,9 +760,16 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 **AOI 压测机器人脚本（`tools/aoi_stress_test.py`）**：
 ```powershell
 pip install websockets
-python D:\new_online_core\tools\aoi_stress_test.py --bots 1000 --duration 15 --radius 120 --hz 10 --ramp 4
+python tools/aoi_stress_test.py --bots 1000 --duration 15 --radius 120 --hz 10 --ramp 4
 ```
 参数说明：`--ramp` 控制错峰建连时长（默认 `3.0s`），避免瞬时连接风暴。输出实时在线数、平均/峰值可见人数（校验 `<= 32` 迟滞上限）、下行包速率（pkt/s）与带宽（KB/s）。
+
+**免 MySQL 服务端同步单测**：
+```powershell
+cd OnlineServer
+.\mvnw.cmd test -Dtest=AoiAndRelaySyncTest
+```
+无需启动 MySQL，即可在 1 秒内回归验证 `AOI_NEAREST`（25 人视野封顶、操作仅发给可见观察者、30s 静默僵尸剔除与 `connBindings` 清理）、`TURN_BASED` 与 `STATE_SNAPSHOT` 模式逻辑。
 
 **实测基准（`192.168.1.111:8081`，`cid=999`，上报 `10 Hz`）**：
 
