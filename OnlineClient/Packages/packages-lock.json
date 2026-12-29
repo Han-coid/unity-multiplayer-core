@@ -7,15 +7,6 @@
       "dependencies": {},
       "hash": "4feac30cb2e105992986c737f7f54992b8300e1a"
     },
-    "com.qq.weixin.minigame": {
-      "version": "https://github.com/wechat-miniprogram/minigame-tuanjie-transform-sdk.git",
-      "depth": 0,
-      "source": "git",
-      "dependencies": {
-        "com.unity.ugui": "1.0.0"
-      },
-      "hash": "71c054b05ccde920898277fe9c8e8c2c5a3b8055"
-    },
     "com.unity.2d.sprite": {
       "version": "1.0.0",
       "depth": 0,
