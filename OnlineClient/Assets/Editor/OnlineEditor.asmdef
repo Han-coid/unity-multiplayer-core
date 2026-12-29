@@ -1,0 +1,32 @@
+{
+    "autoReferenced":  true,
+    "includePlatforms":  [
+                             "Editor"
+                         ],
+    "references":  [
+                       "GUID:a11d79f09a0d8e7449a804fb39a02f8f",
+                       "GUID:5757fc29d561c7f4b9ccec6c1e159f9a",
+                       "GUID:2373f786d14518f44b0f475db77ba4de",
+                       "GUID:69448af7b92c7f342b298e06a37122aa",
+                       "GUID:9e24947de15b9834991c9d8411ea37cf",
+                       "GUID:4307f53044263cf4b835bd812fc161a4"
+                   ],
+    "excludePlatforms":  [
+
+                         ],
+    "overrideReferences":  true,
+    "allowUnsafeCode":  false,
+    "precompiledReferences":  [
+                                  "DOTween.dll",
+                                  "DOTweenEditor.dll"
+                              ],
+    "name":  "OnlineEditor",
+    "rootNamespace":  "",
+    "versionDefines":  [
+
+                       ],
+    "defineConstraints":  [
+
+                          ],
+    "noEngineReferences":  false
+}
