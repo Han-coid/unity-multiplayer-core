@@ -21,7 +21,7 @@ public class UserLoginRecordModel {
     @Id
     @TableId(type = IdType.AUTO)
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private long id;
+    private Long id;
     private int uid;
     private long login_time;
     private String place;

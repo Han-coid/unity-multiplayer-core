@@ -21,7 +21,7 @@ public class UserModel {
     @Id
     @TableId(type = IdType.AUTO)
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private int uid;
+    private Integer uid;
     private String user_name;
     private String user_password;
     private long login_time;

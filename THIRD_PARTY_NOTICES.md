@@ -38,6 +38,7 @@
 | **kcp-base (1.6)** | MIT License | 服务端 Netty KCP 实现 |
 | **jasypt-spring-boot-starter (3.0.4)** | Apache License 2.0 | 配置文件加解密 |
 | **Lombok** | MIT License | 编译期代码生成 |
+| **H2 Database (2.1.214)** | MPL 2.0 / EPL 1.0 | 嵌入式内存数据库，用于 `--spring.profiles.active=memory` 无数据库一键启动模式 |
 | **mysql-connector-java** | GPLv2 with Universal FOSS Exception | MySQL JDBC 驱动（若对外直接闭源分发包含全部依赖的胖包 `online_server.jar`，请注意 GPLv2 传染性条款，或替换为 LGPL 的 `mariadb-java-client`） |
 
 ---

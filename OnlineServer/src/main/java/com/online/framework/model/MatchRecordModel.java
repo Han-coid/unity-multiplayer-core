@@ -21,7 +21,7 @@ public class MatchRecordModel {
     @Id
     @TableId(type = IdType.AUTO)
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private long id;
+    private Long id;
     private int uid;
     private int cid;
     private int complete_time;

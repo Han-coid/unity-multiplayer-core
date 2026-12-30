@@ -44,7 +44,7 @@
 │   ├── Assets/HotUpdateDll/              # HotUpdate.dll.bytes
 │   ├── Assets/AB/                        # Addressables 资源（多语言 / 技能模板 / 单机登录配置）
 │   └── Assets/Editor/                    # FrameworkSetupBuilder / BuildHelper / ApplicationBuilder
-├── OnlineServer/  (target/online_server.jar, src/main/resources/data.sql)
+├── OnlineServer/  (target/online_server.jar, data.sql, application-memory.properties / schema-memory.sql / data-memory.sql)
 ├── OnlineAdmin/   (online-admin-dist.tar.gz)
 ├── tools/         (aoi_stress_test.py 千人同屏 AOI 压测机器人脚本)
 ├── LICENSE
@@ -64,8 +64,10 @@
 
 ## 二、三端部署速查
 
-1. **数据库**：执行 `OnlineServer/src/main/resources/data.sql`（建 `online_framework` 库，内置后台超管 `admin / 123456`，无演示玩家数据）。
-2. **服务端**：需 JDK 17。`java -jar OnlineServer/target/online_server.jar`；数据库密码通过环境变量 `DB_PASSWORD` 覆盖（默认 `123456`）。改源码后用 `.\mvnw.cmd clean package -DskipTests` 重新打包。
+1. **数据库（MySQL 持久化模式）**：执行 `OnlineServer/src/main/resources/data.sql`（建 `online_framework` 库，内置后台超管 `admin / 123456`，无演示玩家数据）。若本地未安装 MySQL，可跳过此步，直接用下方 **无数据库内存模式** 启动服务端。
+2. **服务端**：需 JDK 17。
+   - **无数据库一键内存模式（本地开发/压测推荐）**：`java -jar OnlineServer/target/online_server.jar --spring.profiles.active=memory`（内置 H2 内存库自动执行 `schema-memory.sql` / `data-memory.sql`，零 MySQL 配置即可跑通注册登录、房间匹配、局内同步与结算排行榜，重启后清空）。
+   - **MySQL 持久化模式**：`java -jar OnlineServer/target/online_server.jar`；数据库密码通过环境变量 `DB_PASSWORD` 覆盖（默认 `123456`）。改源码后用 `.\mvnw.cmd clean package -DskipTests` 重新打包。
 3. **后台**：开发 `npm install --legacy-peer-deps && npm run dev`（`http://localhost:9528`）；生产将 `online-admin-dist.tar.gz` 解压到 Nginx 目录，并把 `/OnlineServer/` 反代到 `127.0.0.1:8081`。
 4. **客户端**：Unity 2022.3.62f2 打开 `OnlineClient`，在 `Assets/Scripts/Utility/Util.cs` 中填写服务器地址（`GetServerHost` 填域名/IP，`GetServerHostIP` 必须填纯 IP 供 KCP 使用），在 `Bootstrap.unity` 的 `NetworkController` 上选择 `Server Type` 与 `Net Type`。
 
@@ -620,7 +622,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 |---|---|---|
 | `InitNetwork` | `InitNetworkState` | `InitUI` |
 | `InitUI` | `InitUIState` | `AssetsUpdate` |
-| `AssetsUpdate` | `AssetsUpdateState` | 正常 `InitConfig`；服务端不可达 `InitGameConfig`；强更则停止（注：`OnFinishDownloadRes` 已预留 `isFinish=false → ExitGameState` 分支，但当前 `AddressableSystem.OnDonloadComplete` 失败时仅累加 `downloadFailedTimes`，尚未派发 `FinishDownloadResCommand(false)`） |
+| `AssetsUpdate` | `AssetsUpdateState` | 单机模式（`StandAlone=true`）跳过强更与远端热更直达 `InitGameConfig`；联机正常 `InitConfig`；服务端不可达 `InitGameConfig`；强更则停止（注：`OnFinishDownloadRes` 已预留 `isFinish=false → ExitGameState` 分支，但当前 `AddressableSystem.OnDonloadComplete` 失败时仅累加 `downloadFailedTimes`，尚未派发 `FinishDownloadResCommand(false)`） |
 | `InitConfig` | `InitConfigState` | 成功 `InitGameConfig`；失败 `ExitGameState` |
 | `InitGameConfig` | `InitGameConfigState` | `EnterGame` |
 | `EnterGame` | `EnterGameState` | 派发 `FrameworkReadyEvent` |
@@ -928,12 +930,13 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 ### 7.2 常见问题 FAQ
 
-1. **服务端没启动能运行吗？** Editor 模式下可以，版本检查失败后会自动降级并继续到 `FrameworkReadyEvent`；但在 **打包后的独立 `.exe` 中，前提是已提前构建过 Addressables**（否则降级路径中的 `II18NSystem.InitTranslation()` 仍会因找不到 `url.json` 抛异常卡死）。
-2. **KCP 连不上？** `GetServerHostIP` 必须是纯 IP（注意修正 `Local` 默认的 `192.168.1.111`）；防火墙/安全组放行 UDP `50001`、`50002`。
-3. **按键不能移动？** 检查角色预制体是否激活、是否误同时挂载了父类 `MPlayer` 与子类脚本、角色子类 `FixedUpdate` 是否实现移动、是否传入正确 uid、Game 窗口是否获得焦点、`Active Input Handling` 是否包含旧输入系统。
-4. **`CS1929 ... requires a receiver of type 'ICanSendEvent'`？** 在调用 `SendEvent` 的类上加 `ICanSendEvent` 接口，或改由 Command 派发。
-5. **修改 `Assets/HotUpdate/` 代码不生效？** 执行菜单 `Build -> Setup Headless Core & Rebuild HotUpdate` 或 `Build -> HotFix` 更新 `HotUpdate.dll.bytes`。
-6. **编辑器构建菜单**：`Build -> Setup Headless Core & Rebuild HotUpdate`（重建 Bootstrap 场景与热更 DLL）、`Build -> HotFix`（热更 DLL + Addressables）、`Build -> Local / Remote / TestServer`（按环境打包）。
+1. **服务端没启动能运行吗？** Editor 模式下可以，版本检查失败后会自动降级并继续到 `FrameworkReadyEvent`；若在 `Bootstrap.unity` 的脚本 `Awake()` 中提前将 `IGameModel.StandAlone.Value = true`，`AssetsUpdateState` 会直接短路跳过 HTTP 请求秒进单机。但在 **打包后的独立 `.exe` 中，前提是已提前构建过 Addressables**（否则降级路径中的 `II18NSystem.InitTranslation()` 仍会因找不到 `url.json` 抛异常卡死）。若只想本地测联网但不想装 MySQL，直接执行 `java -jar OnlineServer/target/online_server.jar --spring.profiles.active=memory` 即可零数据库启动服务端。
+2. **局域网 HTTP 请求超时但 WebSocket 正常？** 若开发机开启了 VPN / 系统代理，可能拦截 `192.168.*` 局域网 HTTP 流量导致超时；请将 `192.168.*`、`127.0.0.1`、`localhost` 加入系统代理绕过列表（Bypass）。
+3. **KCP 连不上？** `GetServerHostIP` 必须是纯 IP（注意修正 `Local` 默认的 `192.168.1.111`）；防火墙/安全组放行 UDP `50001`、`50002`。
+4. **按键不能移动？** 检查角色预制体是否激活、是否误同时挂载了父类 `MPlayer` 与子类脚本、角色子类 `FixedUpdate` 是否实现移动、是否传入正确 uid、Game 窗口是否获得焦点、`Active Input Handling` 是否包含旧输入系统。
+5. **`CS1929 ... requires a receiver of type 'ICanSendEvent'`？** 在调用 `SendEvent` 的类上加 `ICanSendEvent` 接口，或改由 Command 派发。
+6. **修改 `Assets/HotUpdate/` 代码不生效？** 执行菜单 `Build -> Setup Headless Core & Rebuild HotUpdate` 或 `Build -> HotFix` 更新 `HotUpdate.dll.bytes`。
+7. **编辑器构建菜单**：`Build -> Setup Headless Core & Rebuild HotUpdate`（重建 Bootstrap 场景与热更 DLL）、`Build -> HotFix`（热更 DLL + Addressables）、`Build -> Local / Remote / TestServer`（按环境打包）。
 
 ---
 

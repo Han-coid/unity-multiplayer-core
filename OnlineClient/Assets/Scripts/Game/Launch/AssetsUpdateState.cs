@@ -13,6 +13,14 @@ public class AssetsUpdateState : AbstractState<LaunchStates, Launch>, IControlle
 
     public override async void OnEnter() {
         this.SendCommand(new InitDllCommand());
+
+        if (this.GetModel<IGameModel>().StandAlone.Value) {
+            Debug.Log("[AssetsUpdateState] StandAlone mode enabled; skipping version check and remote hotfix.");
+            await this.GetSystem<II18NSystem>().InitTranslation();
+            mFSM.ChangeState(LaunchStates.InitGameConfig);
+            return;
+        }
+
         this.RegisterEvent<FinishDownloadResEvent>(OnFinishDownloadRes);
 
         StringBuilder sb = new StringBuilder();

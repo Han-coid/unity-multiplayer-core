@@ -67,17 +67,22 @@
 ## 快速开始
 
 ### 1. 服务端（`OnlineServer`）
-- 环境要求：**JDK 17**、**MySQL 8.x**（或 5.7+）。
-- 在 MySQL 中创建数据库 `online_framework` 并导入 `OnlineServer/src/main/resources/data.sql`。
-- 配置数据库连接（或通过启动参数覆盖）并运行：
-
-```bash
-cd OnlineServer
-./mvnw clean package -DskipTests
-java -jar target/online_server.jar \
-  --spring.datasource.username=online_app \
-  --spring.datasource.password=123456
-```
+- **零数据库一键启动（本地开发/快速联调推荐，无需安装 MySQL）**：
+  - 环境要求：仅需 **JDK 17**。
+  ```bash
+  cd OnlineServer
+  ./mvnw clean package -DskipTests
+  java -jar target/online_server.jar --spring.profiles.active=memory
+  ```
+  > 内存模式使用内置 H2（MySQL 兼容模式）自动建表并写入基础种子数据，可直接跑通注册/登录、房间匹配、局内同步、结算排行榜与 AOI 压测（重启后数据清空）。
+- **MySQL 持久化模式（`dev` / `prod`）**：
+  - 在 MySQL 中创建数据库 `online_framework` 并导入 `OnlineServer/src/main/resources/data.sql`。
+  - 启动并覆盖账号密码：
+  ```bash
+  java -jar target/online_server.jar \
+    --spring.datasource.username=online_app \
+    --spring.datasource.password=123456
+  ```
 
 ### 2. 管理后台（`OnlineAdmin`）
 ```bash

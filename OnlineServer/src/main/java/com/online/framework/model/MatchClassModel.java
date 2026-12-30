@@ -21,7 +21,7 @@ public class MatchClassModel {
     @Id
     @TableId(type = IdType.AUTO)
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private int cid;
+    private Integer cid;
     private int scene_id;
     private String room_id;
     private int limit_time;
