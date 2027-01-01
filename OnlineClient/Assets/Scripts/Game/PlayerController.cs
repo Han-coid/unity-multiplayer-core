@@ -34,17 +34,26 @@ public class PlayerController : MonoBehaviour, IController {
     protected virtual void OnMakeNewPlayer(MakeNewPlayerEvent e) {
         var playerMgr = this.GetSystem<IPlayerManagerSystem>();
         int peerUid = e.playerCreateMsg.userInfo.uid;
-        if (peerUid == this.GetModel<IUserModel>().Uid.Value || playerMgr.peers.ContainsKey(peerUid)) {
+        if (peerUid == this.GetModel<IUserModel>().Uid.Value) {
             return;
         }
 
         Quaternion spawnRot = Quaternion.Euler(e.playerCreateMsg.rot);
-        MPlayer peerPlayer = CreatePlayerInstance($"PeerPlayer_{peerUid}", e.playerCreateMsg.pos, spawnRot);
-        peerPlayer.userInfo = e.playerCreateMsg.userInfo;
-        peerPlayer.lastRecvStatusStamp = e.playerCreateMsg.timestamp > 0
+        long ts = e.playerCreateMsg.timestamp > 0
             ? e.playerCreateMsg.timestamp
             : Utils.Util.GetTime();
-        playerMgr.peers.Add(peerUid, peerPlayer);
+
+        if (playerMgr.peers.TryGetValue(peerUid, out var existingPeer) && existingPeer != null) {
+            existingPeer.userInfo = e.playerCreateMsg.userInfo;
+            existingPeer.transform.SetPositionAndRotation(e.playerCreateMsg.pos, spawnRot);
+            existingPeer.lastRecvStatusStamp = ts;
+            return;
+        }
+
+        MPlayer peerPlayer = CreatePlayerInstance($"PeerPlayer_{peerUid}", e.playerCreateMsg.pos, spawnRot);
+        peerPlayer.userInfo = e.playerCreateMsg.userInfo;
+        peerPlayer.lastRecvStatusStamp = ts;
+        playerMgr.peers[peerUid] = peerPlayer;
     }
 
     protected virtual MPlayer CreatePlayerInstance(string objName, Vector3 pos, Quaternion rot) {

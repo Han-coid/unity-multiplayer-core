@@ -202,6 +202,46 @@ class AoiAndRelaySyncTest {
         }
     }
 
+    @Test
+    void testFastReconnectStaleDisconnectIgnoredAndAoiSnapshotRestored() {
+        MatchRelayService relay = new MatchRelayService();
+        try {
+            int cid = 701;
+            List<String> p1OldMsgs = new CopyOnWriteArrayList<>();
+            List<String> p1NewMsgs = new CopyOnWriteArrayList<>();
+            List<String> p2Msgs = new CopyOnWriteArrayList<>();
+
+            // 1) AOI_NEAREST 首次入场并完成一次 Tick
+            relay.handlePacket("ws:p1-old", createPlayerJson(cid, 1, 0f, 0f, "aoi_nearest"), p1OldMsgs::add);
+            relay.handlePacket("ws:p2", createPlayerJson(cid, 2, 3f, 0f, "aoi_nearest"), p2Msgs::add);
+            MatchSyncSession session = getSession(relay, cid);
+            assertNotNull(session);
+            session.getHandler().onTick(session);
+            assertFalse(p1OldMsgs.isEmpty());
+
+            // 2) uid=1 使用新连接 ws:p1-new 快速重连，随后旧连接 ws:p1-old 才触发 onClose
+            relay.handlePacket("ws:p1-new", createPlayerJson(cid, 1, 1f, 0f, "aoi_nearest"), p1NewMsgs::add);
+            relay.handleDisconnect("ws:p1-old");
+
+            // 旧连接断开不得踢掉新连接上的 uid=1
+            assertEquals(2, relay.getOnlineCountInSession(cid));
+            assertEquals(2, relay.getTotalOnlineCount());
+
+            // 3) 下一 Tick 必须给重连后的 uid=1 补发完整 enter 快照（包含 uid=2）
+            session.getHandler().onTick(session);
+            boolean restoredPeer = p1NewMsgs.stream().anyMatch(m -> {
+                JSONObject obj = new JSONObject(m);
+                JSONArray enters = obj.getJSONArray("e");
+                return obj.getInt("msg_type") == Util.msgType.AoiSnapshot
+                        && enters != null && enters.size() == 1
+                        && enters.getJSONArray(0).getInt(0) == 2;
+            });
+            assertTrue(restoredPeer, "Reconnected AOI client must receive full enter snapshot of alive peers");
+        } finally {
+            relay.shutdown();
+        }
+    }
+
     private static MatchSyncSession getSession(MatchRelayService relay, int cid) {
         try {
             Field f = MatchRelayService.class.getDeclaredField("sessionsByCid");

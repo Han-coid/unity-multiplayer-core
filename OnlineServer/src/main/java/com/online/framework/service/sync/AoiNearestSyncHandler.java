@@ -150,7 +150,8 @@ public class AoiNearestSyncHandler implements MatchSyncHandler {
             removeFromCell(old.cellKey, uid);
         }
         addToCell(cellKey, uid);
-        visibleVersions.computeIfAbsent(uid, k -> new ConcurrentHashMap<>());
+        // 重连或首次入场都重置该观察者的可见版本表，确保下一 Tick 收到完整 enter 快照
+        visibleVersions.put(uid, new ConcurrentHashMap<>());
         session.registerPlayer(uid, createPacket, sender);
     }
 

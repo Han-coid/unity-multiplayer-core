@@ -21,6 +21,7 @@ public class MatchSyncSession {
     private final IntConsumer onPlayerEvicted;
     private final ConcurrentHashMap<Integer, RelaySender> senders = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, JSONObject> createPlayerMsgs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, String> activeConnKeys = new ConcurrentHashMap<>();
 
     public MatchSyncSession(int cid, MatchSyncHandler handler) {
         this(cid, handler, null);
@@ -66,6 +67,17 @@ public class MatchSyncSession {
         return senders.isEmpty();
     }
 
+    public String bindConnection(int uid, String connKey) {
+        if (connKey == null) {
+            return null;
+        }
+        return activeConnKeys.put(uid, connKey);
+    }
+
+    public boolean isCurrentConnection(int uid, String connKey) {
+        return connKey != null && connKey.equals(activeConnKeys.get(uid));
+    }
+
     public void registerPlayer(int uid, JSONObject createPacket, RelaySender sender) {
         senders.put(uid, sender);
         createPlayerMsgs.put(uid, createPacket);
@@ -74,6 +86,7 @@ public class MatchSyncSession {
     public void unregisterPlayer(int uid) {
         senders.remove(uid);
         createPlayerMsgs.remove(uid);
+        activeConnKeys.remove(uid);
     }
 
     public void broadcastCreateAndReplayExisting(int newcomerUid, JSONObject createPacket, RelaySender newcomerSender) {

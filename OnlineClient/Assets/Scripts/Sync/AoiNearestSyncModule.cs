@@ -32,10 +32,28 @@ public class AoiNearestSyncModule : MatchSyncModuleBase {
         if (gameModel.SendMsgOffTime.Value > 0.05f) {
             gameModel.SendMsgOffTime.Value = 0.05f;
         }
+        lock (_snapshotLock) {
+            _snapshotQueue.Clear();
+        }
+        _drainBuf.Clear();
+        RecycleActivePeersToPool();
         _cachedSpawner = null;
         _spawnerLookedUp = false;
-        _prewarmed = false;
         PrewarmPool(DEFAULT_PREWARM_COUNT);
+    }
+
+    private void RecycleActivePeersToPool() {
+        var playerMgr = this.GetSystem<IPlayerManagerSystem>();
+        if (playerMgr == null || playerMgr.peers == null || playerMgr.peers.Count == 0) {
+            return;
+        }
+        var activePeers = new List<MPlayer>(playerMgr.peers.Values);
+        playerMgr.peers.Clear();
+        for (int i = 0; i < activePeers.Count; i++) {
+            if (activePeers[i] != null) {
+                ReleasePeer(activePeers[i]);
+            }
+        }
     }
 
     public override void OnStop() {

@@ -1,9 +1,10 @@
 using UnityEngine;
 using QFramework;
 
-public class MatchNet : MonoBehaviour, IController {
+public class MatchNet : MonoBehaviour, IController, ICanSendEvent {
     private IMatchSyncSystem _syncSystem;
     private volatile bool _pendingConnectInit;
+    private bool _hasConnectedOnce;
 
     private void Start() {
         _syncSystem = this.GetSystem<IMatchSyncSystem>();
@@ -24,14 +25,42 @@ public class MatchNet : MonoBehaviour, IController {
     private void Update() {
         if (_pendingConnectInit) {
             _pendingConnectInit = false;
-            Debug.Log("MatchNet Connect Succ");
+            bool isReconnect = _hasConnectedOnce;
+            _hasConnectedOnce = true;
+
             var matchInfo = this.GetModel<IMatchModel>().SelectInfo.Value;
             int cid = matchInfo != null ? matchInfo.cid : 0;
+
+            if (isReconnect) {
+                Debug.Log($"[MatchNet] Reconnected to cid={cid}, restoring match state ({_syncSystem?.ActiveMode})");
+                ClearStaleMatchQueues();
+                if (_syncSystem == null || _syncSystem.ActiveMode != MatchSyncMode.AoiNearest) {
+                    this.GetSystem<IPlayerManagerSystem>().ClearPeers();
+                }
+            } else {
+                Debug.Log("MatchNet Connect Succ");
+            }
+
             this.SendCommand<PostCreatePlayerMsgCommand>();
             _syncSystem?.StartSync(cid);
+
+            if (isReconnect && _syncSystem != null) {
+                this.SendEvent(new MatchReconnectedEvent(cid, _syncSystem.ActiveMode));
+            }
         }
 
         _syncSystem?.Tick(Time.deltaTime);
+    }
+
+    private void ClearStaleMatchQueues() {
+        var net = this.GetSystem<INetworkSystem>();
+        lock (net.MsgLock) {
+            net.PlayerCreateMsgs.Clear();
+            net.PlayerStateMsgs.Clear();
+            net.PlayerOperatMsgs.Clear();
+            net.PlayerCompleteMsgs.Clear();
+            net.PlayerDelMsgs.Clear();
+        }
     }
 
     private void OnExitGameScene(ExitGameSceneEvent e) {

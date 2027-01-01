@@ -124,6 +124,10 @@ public class MatchRelayService {
                 return;
             }
             MatchSyncSession session = getOrCreateSession(cid);
+            String previousConnKey = session.bindConnection(uid, connKey);
+            if (previousConnKey != null && !previousConnKey.equals(connKey)) {
+                connBindings.remove(previousConnKey);
+            }
             connBindings.put(connKey, new ClientBinding(cid, uid));
             session.getHandler().onPlayerJoin(session, uid, packet, sender);
         } else if (msgType == Util.msgType.DelPlayer) {
@@ -140,6 +144,12 @@ public class MatchRelayService {
     public void handleDisconnect(String connKey) {
         ClientBinding binding = connBindings.remove(connKey);
         if (binding == null) {
+            return;
+        }
+        MatchSyncSession session = sessionsByCid.get(binding.cid);
+        if (session != null && !session.isCurrentConnection(binding.uid, connKey)) {
+            log.debug("MatchRelay ignoring stale disconnect: cid={}, uid={}, connKey={}",
+                    binding.cid, binding.uid, connKey);
             return;
         }
         removePlayerFromSession(binding.cid, binding.uid);

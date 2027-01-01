@@ -79,13 +79,13 @@ namespace Utils {
         public static string GetServerHostIP(ServerType serverType) {
             switch (serverType) {
                 case ServerType.Local:
-                    return "192.168.1.111";
+                    return "127.0.0.1";
                 case ServerType.Remote:
                     return "192.168.1.111";
                 case ServerType.TestServer:
                     return "192.168.1.111";
                 default:
-                    return "192.168.1.111";
+                    return "127.0.0.1";
             }
         }
 

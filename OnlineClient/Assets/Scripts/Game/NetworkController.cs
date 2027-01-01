@@ -48,6 +48,7 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
 
     private Coroutine _reconnectCor;
     private volatile bool _pendingReconnect;
+    private bool _isReconnecting;
 
     private void Awake() {
         this.RegisterEvent<InitNetworkEvent>(OnInitNetwork).UnRegisterWhenGameObjectDestroyed(gameObject);
@@ -68,13 +69,24 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
     }
 
     private IEnumerator Reconnect() {
-        int times = this.GetModel<IGameModel>().ReconnectionTimeout;
-        var net = this.GetSystem<INetworkSystem>();
-        while (times > 0 && net.NeedReconnect && !net.IsConnected) {
-            Debug.Log("尝试重连剩余次数: " + times);
-            net.Reconnect();
-            times--;
-            yield return new WaitForSeconds(1f);
+        _isReconnecting = true;
+        try {
+            int times = this.GetModel<IGameModel>().ReconnectionTimeout;
+            var net = this.GetSystem<INetworkSystem>();
+            while (times > 0 && net.NeedReconnect && !net.IsConnected) {
+                Debug.Log("尝试重连剩余次数: " + times);
+                net.Reconnect();
+                times--;
+                yield return new WaitForSeconds(1f);
+            }
+
+            if (net.NeedReconnect && !net.IsConnected) {
+                Debug.LogWarning("[NetworkController] Reconnect attempts exhausted.");
+                this.SendEvent<NetworkReconnectFailedEvent>();
+            }
+        } finally {
+            _isReconnecting = false;
+            _reconnectCor = null;
         }
     }
 
@@ -87,10 +99,10 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
     private void FixedUpdate() {
         if (_pendingReconnect) {
             _pendingReconnect = false;
-            if (_reconnectCor != null) {
-                StopCoroutine(_reconnectCor);
+            if (!_isReconnecting) {
+                this.SendEvent<NetworkBreakLineEvent>();
+                _reconnectCor = StartCoroutine(Reconnect());
             }
-            _reconnectCor = StartCoroutine(Reconnect());
         }
 
         var net = this.GetSystem<INetworkSystem>();

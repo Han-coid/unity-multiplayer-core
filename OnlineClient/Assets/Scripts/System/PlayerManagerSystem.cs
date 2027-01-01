@@ -70,6 +70,7 @@ public interface IPlayerManagerSystem : ISystem {
     public void RespondStateAction(PlayerStateMsg playerStateMsg);
     public void RespondOperatAction(PlayerOperatMsg playerOperatMsg);
     public void RemovePlayer(int uid);
+    public void ClearPeers();
 }
 
 public class PlayerManagerSystem : AbstractSystem, IPlayerManagerSystem {
@@ -179,6 +180,18 @@ public class PlayerManagerSystem : AbstractSystem, IPlayerManagerSystem {
         if (peer != null) {
             peer.DestroySelf();
         }
+    }
+
+    public void ClearPeers() {
+        _fetchingUids.Clear();
+        _pendingLatestStates.Clear();
+
+        foreach (var kv in peers) {
+            if (kv.Value != null) {
+                kv.Value.DestroySelf();
+            }
+        }
+        peers.Clear();
     }
 
     protected override void OnInit() {

@@ -34,10 +34,12 @@ public class RoomManagerService {
     private static class RoomMember {
         final RespMatchRoomPlayer playerInfo;
         volatile RoomSender sender;
+        volatile String activeConnKey;
 
-        RoomMember(RespMatchRoomPlayer playerInfo, RoomSender sender) {
+        RoomMember(RespMatchRoomPlayer playerInfo, RoomSender sender, String activeConnKey) {
             this.playerInfo = playerInfo;
             this.sender = sender;
+            this.activeConnKey = activeConnKey;
         }
     }
 
@@ -111,7 +113,7 @@ public class RoomManagerService {
         RespMatchRoomPlayer ownerInfo = matchClassService.toRespMatchRoom(req.getUid(), true);
         RoomSession newRoom = new RoomSession(req.getRoom_id(), req.getUid());
         synchronized (newRoom) {
-            newRoom.members.add(new RoomMember(ownerInfo, sender));
+            newRoom.members.add(new RoomMember(ownerInfo, sender, connKey));
         }
 
         RoomSession existing = rooms.putIfAbsent(req.getRoom_id(), newRoom);
@@ -142,10 +144,13 @@ public class RoomManagerService {
             return;
         }
 
+        String replacedConnKey = null;
         synchronized (room) {
             RoomMember existingMember = findMemberLocked(room, req.getUid());
             if (existingMember != null) {
+                replacedConnKey = existingMember.activeConnKey;
                 existingMember.sender = sender;
+                existingMember.activeConnKey = connKey;
             } else if (room.members.size() >= MAX_PLAYERS_PER_ROOM) {
                 // 修复原项目满房返回 423（客户端误报 Token 过期）的问题，统一返回 422
                 resp.setCode(ResultCode.RC422.getCode());
@@ -153,10 +158,13 @@ public class RoomManagerService {
                 return;
             } else {
                 RespMatchRoomPlayer playerInfo = matchClassService.toRespMatchRoom(req.getUid(), false);
-                room.members.add(new RoomMember(playerInfo, sender));
+                room.members.add(new RoomMember(playerInfo, sender, connKey));
             }
         }
 
+        if (replacedConnKey != null && !replacedConnKey.equals(connKey)) {
+            connBindings.remove(replacedConnKey);
+        }
         connBindings.put(connKey, req.getUid() + "," + req.getRoom_id());
         resp.setCode(ResultCode.RC200.getCode());
         log.info("Room joined: roomId={}, uid={}", req.getRoom_id(), req.getUid());
@@ -194,6 +202,17 @@ public class RoomManagerService {
         String[] parts = bound.split(",", 2);
         int uid = Integer.parseInt(parts[0]);
         String roomId = parts[1];
+        RoomSession room = rooms.get(roomId);
+        if (room != null) {
+            synchronized (room) {
+                RoomMember existing = findMemberLocked(room, uid);
+                if (existing != null && existing.activeConnKey != null && !existing.activeConnKey.equals(connKey)) {
+                    log.debug("RoomManager ignoring stale disconnect: roomId={}, uid={}, connKey={}",
+                            roomId, uid, connKey);
+                    return;
+                }
+            }
+        }
         removeMemberAndNotify(roomId, uid, null);
     }
 
