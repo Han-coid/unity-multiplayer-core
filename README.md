@@ -22,8 +22,10 @@
 | --- | :---: | :---: | --- |
 | `RelayStateOp` / `RELAY_STATE_OP`（默认） | 10 Hz | 开启 | 竞速、跑酷、轻度 3D 移动原型 |
 | `StateSnapshot` / `STATE_SNAPSHOT` | 10 Hz（后入场补发快照） | 抑制 | 自由漫游、展厅、观战 |
-| `TurnBased` / `TURN_BASED` | 关闭 | 开启 | 棋牌、卡牌、战棋、低频协作 |
+| `TurnBased` / `TURN_BASED` | 关闭 | 权威回合状态机（行动权/防重放/30s 超时/历史补发） | 棋牌、卡牌、战棋、低频协作 |
 | `AoiNearest` / `AOI_NEAREST` | 20 Hz 紧凑数组合包 | 仅发给可见观察者 | 千人同屏原型（九宫格 20m、进入 25 / 移出 32 迟滞缓冲、30s 僵尸剔除、客户端对象池） |
+
+- **断线重连状态恢复闭环**：服务端 `MatchSyncSession` / `RoomManagerService` 绑定 `activeConnKey` 防止旧连接延迟关闭误踢重连玩家；客户端 `MatchNet` 重连后自动清空残留队列与旧实体、补发携带 `sync_mode` 的 `CreatePlayer` 并派发 `MatchReconnectedEvent`，`AOI_NEAREST` 自动重置可见集、`TURN_BASED` 自动单播 `TurnState` 与近期操作历史。
 
 - **千人同屏 AOI 实测基准**：`AOI_NEAREST` 配合 `MatchWebSocket` 有界非阻塞异步发送队列与 `StringBuilder` 直写合包，经配套压测脚本 `tools/aoi_stress_test.py` 实测（1000 并发连接、10 Hz 上报）：**零报错不断流**，平均下行带宽 **~4.5 MB/s（~36 Mbps）**，峰值可见人数稳定控制在 **26（≤ 32）**。
 - **双热更新与通用基建**：集成 QFramework、Addressables、HybridCLR、多语言（I18N）、音频/震动、新手引导与通用 `MOBASkill` 技能框架代码。
@@ -38,7 +40,7 @@
 │   ├── Assets/Scenes/Bootstrap.unity # 唯一框架启动场景
 │   ├── Assets/Scripts/               # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs        # QFramework 架构注册中心
-│   │   ├── Sync/                     # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等）
+│   │   ├── Sync/                     # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule 等 11 个脚本）
 │   │   ├── System/ Model/ Command/ Event/ Query/
 │   │   ├── Game/                     # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                       # UIPenal 基类、I18NText、Match/MatchNet.cs
@@ -101,8 +103,13 @@ npm run dev
 this.GetModel<IGameModel>().SyncMode.Value = MatchSyncMode.AoiNearest; // RelayStateOp / StateSnapshot / TurnBased / AoiNearest
 ```
 
-### 4. 运行 AOI 压测机器人
+### 4. 运行免 MySQL 单元测试与 AOI 压测机器人
 ```bash
+# 1) 免 MySQL 服务端同步单测（覆盖 4 种模式、快速重连防误踢、AOI 僵尸剔除与 TurnBased 回合状态机共 5 项）
+cd OnlineServer
+./mvnw test -Dtest=AoiAndRelaySyncTest
+
+# 2) AOI 千人同屏压测机器人
 pip install websockets
 python tools/aoi_stress_test.py \
   --url ws://127.0.0.1:8081/OnlineServer/websocket/MatchWebSocket \

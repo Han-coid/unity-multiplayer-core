@@ -35,8 +35,8 @@
 │   ├── Assets/Scenes/Bootstrap.unity     # 唯一启动引导场景
 │   ├── Assets/Scripts/                   # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs            # QFramework 架构注册中心
-│   │   ├── System/  Model/  Command/  Event/  Query/
-│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule 等 10 个脚本）
+│   │   ├── System/  Model/  Command/  Event/  Query/   # Event/ 含 NetworkReconnectEvents.cs 等
+│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule / TurnStateMsg 等 11 个脚本）
 │   │   ├── Game/                         # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                           # UIPenal 基类、I18NText、Match/MatchNet.cs
 │   │   └── Utility/                      # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
@@ -264,6 +264,7 @@ flowchart TD
 | `void RespondStateAction(PlayerStateMsg)` | 处理状态快照：自己 → `ConfirmStatus`；远端已存在 → `AdjustState`；不存在 → 查询用户信息后派发 `MakeNewPlayerEvent` |
 | `void RespondOperatAction(PlayerOperatMsg)` | 处理远端操作：已存在 → 派发 `PeerControllerEvent`；不存在 → 先补建实体 |
 | `void RemovePlayer(int uid)` | 移除并销毁远端实体（不会移除自己） |
+| `void ClearPeers()` | 清空并销毁所有远端实体及挂起的用户信息拉取缓存（不移除 `SelfPlayer`，断线重连恢复时由 `MatchNet` 调用） |
 
 #### 4.2.5 `IDataParseSystem`（JSON 解析）
 文件：`System/DataParseSystem.cs`。
@@ -367,8 +368,12 @@ flowchart TD
 |---|---|---|:-:|:-:|---|
 | `RelayStateOp`（默认） | `RelayStateOpSyncModule` | `RelayStateOpSyncHandler` | 开启（10 Hz） | 开启 | 竞速、跑酷、Cube 移动原型 |
 | `StateSnapshot` | `StateSnapshotSyncModule` | `StateSnapshotSyncHandler` | 开启（并向后入场者补发最新快照） | 抑制 | 自由漫游、展厅、观战 |
-| `TurnBased` | `TurnBasedSyncModule` | `TurnBasedSyncHandler` | 关闭 | 开启 | 棋牌、卡牌、战棋、低频协作 |
-| `AoiNearest` | `AoiNearestSyncModule` | `AoiNearestSyncHandler` | 开启（默认 20 Hz） | 开启（仅转发给当前可见观察者） | 千人同屏原型（九宫格 20m，最近 25 人 / 移出缓冲 32 人，内置 `[AoiPeerPool]` 对象池） |
+| `TurnBased` | `TurnBasedSyncModule` | `TurnBasedSyncHandler` | 关闭 | 权威回合状态机（行动权校验 / 防重放 / 30s 超时跳回合 / 离场顺延 / 重连历史补发） | 棋牌、卡牌、战棋、低频协作 |
+| `AoiNearest` | `AoiNearestSyncModule` | `AoiNearestSyncHandler` | 开启（默认 20 Hz） | 开启（仅转发给当前可见观察者） | 千人同屏原型（九宫格 20m，最近 25 人 / 移出缓冲 32 人，内置 `[AoiPeerPool]` 对象池，统一复用 `PlayerController.CreatePlayerInstance`） |
+
+`TurnBasedSyncModule` 额外提供回合状态与位姿提交能力：
+- 只读状态：`CurrentTurnNo`、`ActiveUid`、`IsMyTurn`、`RemainSeconds`、`LastReason`、`LatestTurnState`（收到 `msg_type = 11` 后主线程派发 `TurnStateChangedEvent`，并自动将 `SelfPlayer.isLockSpeed` 设为 `!IsMyTurn` 以锁定非己方回合移动）。
+- 操作提交：`SubmitTurnOperate(type, value, payload, endTurn)`（自动前置拦截非本回合操作并附带 `turn_no` / 单调递增 `seq` / `end_turn`）；`SubmitTurnTransformOperate(pos, rotY, endTurn, tag)` 与 `TryParseTurnTransformPayload(payload, out pos, out rotY)` 用于战棋/回合制在动作或结束回合时精准同步最终位姿。
 
 使用示例：
 ```csharp
@@ -471,7 +476,7 @@ this.GetSystem<IMatchSyncSystem>().RegisterModule(new MyCustomSyncModule());
 | `MakeNewPlayerCommand` | `PlayerCreateMsg msg` | 派发 `MakeNewPlayerEvent` | `MakeNewPlayerEvent` |
 | `PostCreatePlayerMsgCommand` | — | 发送 `CreatePlayer`（位置/旋转/速度/昵称，并自动携带当前 `IMatchSyncSystem.ActiveMode` 对应的 `sync_mode`） | — |
 | `PostPlayerStateMsgCommand` | — | 发送 `PlayerState` 快照 | — |
-| `PostPlayerOperatMsgCommand` | `ControllerType type, int value, string payload = ""` | 发送 `PlayerOperat` | — |
+| `PostPlayerOperatMsgCommand` | `ControllerType type, int value, string payload = "", int? turnNo = null, long? seq = null, bool? endTurn = null` | 发送 `PlayerOperat`（`TurnBased` 模式下自动附带 `turn_no / seq / end_turn`） | — |
 | `PostDelPlayerMsgCommand` | — | 发送 `DelPlayer` | — |
 | `PostPlayerCompleteGameMsgCommand` | — | 发送 `PlayerCompleteGame`（单机模式不发送） | — |
 
@@ -505,6 +510,10 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `PeerCompleteMatchEvent` | `PlayerCompleteMsg playerCompleteMsg` | 远端玩家完赛 |
 | `CompleteMatchEvent` | — | 本地完赛或到达限时 |
 | `ExitGameSceneEvent` | — | 退出对局（`MatchNet` 监听后停止发送快照） |
+| `NetworkBreakLineEvent` | — | `NetworkController` 检测到异常断线并启动重连协程时触发（位于 `Event/NetworkReconnectEvents.cs`） |
+| `NetworkReconnectFailedEvent` | — | `NetworkController` 重连次数耗尽仍未连上时触发 |
+| `MatchReconnectedEvent` | `int cid, MatchSyncMode syncMode` | `MatchNet` 断线重连并完成状态恢复（清旧实体、重发 `CreatePlayer`、重启同步）后触发 |
+| `TurnStateChangedEvent` | `TurnStateMsg state, bool isMyTurn` | `TurnBased` 模式收到服务端 `TurnState`（`msg_type = 11`）并在主线程更新回合状态后触发（位于 `Sync/TurnStateMsg.cs`） |
 
 ---
 
@@ -550,7 +559,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `NetType netType` | `WebSocket` / `KCP`（WebGL 只能 WebSocket） |
 | `string host` | 运行时显示当前 HttpBaseUrl |
 
-职责：初始化网络、断线自动重连（最多 `ReconnectionTimeout` 次，间隔 1 秒）、每个 `FixedUpdate` 主线程批量分发消息。
+职责：初始化网络、断线自动重连（最多 `ReconnectionTimeout` 次，间隔 1 秒，具备 `_isReconnecting` 防重入保护，触发时派发 `NetworkBreakLineEvent`，耗尽时派发 `NetworkReconnectFailedEvent`）、每个 `FixedUpdate` 主线程批量分发消息。
 
 #### `UIController`（Bootstrap 场景 UIManager，常驻单例）
 | 成员 | 说明 |
@@ -572,10 +581,10 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 #### `MatchNet`（战斗场景）
 | 行为 | 说明 |
 |---|---|
-| `Start` | 联机模式下连接局内通道（`RequestUrl.matchWSUrl` 或 `kcpServerUrl:50001`），连接成功后发送 `CreatePlayer` 并调用 `IMatchSyncSystem.StartSync(cid)` |
-| `Update` | 调用 `IMatchSyncSystem.Tick(Time.deltaTime)` |
+| `Start` | 联机模式下先绑定 `ConnectSuccAction` 再连接局内通道（`RequestUrl.matchWSUrl` 或 `kcpServerUrl:50001`），回调投递回主线程执行 |
+| `Update` | 首次连接成功发送 `CreatePlayer` 并调用 `IMatchSyncSystem.StartSync(cid)`；**断线重连成功**时先清空残留局内消息队列、清理旧远端实体（非 AOI 调用 `ClearPeers()`，AOI 在 `OnStart` 回收活跃实体回对象池），再补发 `CreatePlayer`、重启 `StartSync(cid)` 并派发 `MatchReconnectedEvent`；每帧驱动 `IMatchSyncSystem.Tick(Time.deltaTime)` |
 | 收到 `ExitGameSceneEvent` | 调用 `IMatchSyncSystem.StopSync()` |
-| `OnDestroy` | 调用 `IMatchSyncSystem.StopSync()`，联机模式下关闭长连接 |
+| `OnDestroy` | 调用 `IMatchSyncSystem.StopSync()`，联机模式下解绑回调并关闭长连接 |
 
 #### `PlayerController`（战斗场景，角色生成器）
 | 成员 | 说明 |
@@ -583,8 +592,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `MPlayer mPlayerPrefab` | 角色预制体（未设置时自动生成挂 `MPlayer` 的空物体） |
 | `bool autoSpawnSelfOnEnable` | 启用时自动在原点生成本地玩家 |
 | `virtual MPlayer SpawnSelfPlayer(Vector3 pos, Quaternion rot)` | 生成本地玩家并注册为 `SelfPlayer`（已存在则直接返回） |
-| `protected virtual void OnMakeNewPlayer(MakeNewPlayerEvent)` | 生成远端玩家并加入 `peers` |
-| `protected virtual MPlayer CreatePlayerInstance(string name, Vector3 pos, Quaternion rot)` | 实例化逻辑，可重写（例如对象池） |
+| `protected virtual void OnMakeNewPlayer(MakeNewPlayerEvent)` | 生成远端玩家并加入 `peers`；若同 `uid` 已存在则刷新坐标、朝向与时间戳 |
+| `public virtual MPlayer CreatePlayerInstance(string name, Vector3 pos, Quaternion rot[, Transform parent])` | 公开实例化逻辑，供业务子类重写（`AoiNearestSyncModule` 的对象池预热与取实体亦统一调用此方法） |
 | `protected virtual void OnPeerController(PeerControllerEvent)` | 远端操作转为 `ExecuteOperateCommand` |
 
 注意：预制体本身必须是激活状态，否则克隆体也不激活，`FixedUpdate` 不会执行。
@@ -595,17 +604,17 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `UserInfo userInfo` | 实体所属玩家 |
 | `Rigidbody rig` | 可选刚体（Awake 自动获取） |
 | `float vInput / hInput` | 前后 / 左右输入值（由 `OnOperate` 写入） |
-| `bool isLockSpeed` | 锁定后不再接受插值 |
+| `bool isLockSpeed` | 锁定后不再接受插值（`TurnBasedSyncModule` 在非己方回合会自动将其置为 `true` 并清零刚体速度） |
 | `long lastRecvStatusStamp` | 最后一次收到远端快照的时间 |
-| `protected float smoothSpeed` | 插值速度，默认 10 |
+| `protected float smoothSpeed` | 保留的插值速度字段（默认 10） |
 | `protected IGameModel gameModel` / `IPlayerManagerSystem playerManager` | 缓存引用 |
 | `event Action<ControllerType,int,string> OperateReceived` | 收到任意操作 |
 | `event Action<int,string> CustomOperateReceived` | 收到自定义操作 |
 | `protected virtual void Awake()` | 初始化引用 |
-| `protected virtual void FixedUpdate()` | 远端超时（`MaxSyncDelay`）自动移除 |
+| `protected virtual void FixedUpdate()` | 远端超时（`MaxSyncDelay`）自动移除（`AoiNearest` 与 `TurnBased` 模式自动豁免） |
 | `virtual void OnOperate(ControllerType, int value, string payload)` | 默认：Horizontal → `hInput`，Vertical → `vInput`，Custom → `OnCustomOperate`；Jump / Attack 需子类实现 |
 | `virtual void OnCustomOperate(int opCode, string payload)` | 自定义指令 |
-| `virtual void AdjustState(Vector3 pos, Vector3 euler, Vector3 velocity)` | 远端快照平滑插值 |
+| `virtual void AdjustState(Vector3 pos, Vector3 euler, Vector3 velocity)` | 按 `SendMsgOffTime` 线性插值远端位姿，并在协程结束时强制 `SetPositionAndRotation` 精准贴合目标坐标（确保单包/回合制同步 100% 到位） |
 | `virtual void ConfirmStatus(PlayerStateMsg)` | 服务端回传自身状态（默认空，可做校验） |
 | `virtual void DestroySelf()` | 销毁实体 |
 
@@ -662,7 +671,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `GameType` | `Match = 0, StandAlone = 1` |
 | `SceneID` | `Bootstrap/Login = 0, Index = 1, Loading = 2, Game = 3`（纯框架版 Build Settings 仅含 Bootstrap，其他值供业务自行使用） |
 | `ControllerType` | `Horizontal = 0, Vertical = 1, Jump = 2, Attack = 3, Custom = 4` |
-| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9, AoiSnapshot 10` |
+| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9, AoiSnapshot 10, TurnState 11` |
 | `MatchSyncMode` | `RelayStateOp = 0, StateSnapshot = 1, TurnBased = 2, AoiNearest = 3`（对应服务端键名 `relay_state_op / state_snapshot / turn_based / aoi_nearest`） |
 | `UILevelType` | `Prepare, Main, UIPage, Popup, Alart, Debug` |
 | `SoundType` | `Button_Low, Close, Lose, Win` |
@@ -708,6 +717,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `AoiSnapshotMsg` | `int cid, long timestamp, List<AoiEnterEntry> enter, List<AoiUpdateEntry> update, List<int> leave`（位于 `Sync/AoiSnapshotMsg.cs`，提供 `Parse(JsonData)`） |
 | `AoiEnterEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity, string name`（紧凑数组 `e` 单项） |
 | `AoiUpdateEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity`（紧凑数组 `u` 单项） |
+| `TurnStateMsg` | `int cid, int turnNo, int activeUid, List<int> order, long deadlineMs, long remainMs, string reason, long timestamp`（位于 `Sync/TurnStateMsg.cs`，提供 `Parse(JsonData)`） |
 
 ---
 
@@ -748,16 +758,18 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 0 | CreatePlayer | `cid, uid, sync_mode(可选), pos_x/y/z, rot_x/y/z, velocity("x,y,z"), timestamp, user_info{name, uid}` |
 | 1 | PlayerState | `cid, uid, pos_x/y/z, rot_x/y/z, velocity, timestamp` |
 | 2 | DelPlayer | `cid, uid, timestamp`（断线时服务端自动广播） |
-| 8 | PlayerOperat | `cid, uid, controller_type, value, payload, timestamp` |
+| 8 | PlayerOperat | `cid, uid, controller_type, value, payload, timestamp`（`TURN_BASED` 额外支持可选 `turn_no, seq, end_turn`） |
 | 9 | PlayerCompleteGame | `cid, uid, complete_time` |
 | 10 | AoiSnapshot | 服务端 20 Hz（50ms）合包下行：`{"msg_type":10,"cid":cid,"ts":ms,"e":[[uid,px,py,pz,ry,vx,vy,vz,name]],"u":[[uid,px,py,pz,ry,vx,vy,vz]],"l":[uid]}`（仅在 `e`/`u`/`l` 非空时发送） |
+| 11 | TurnState | `TURN_BASED` 服务端下行：`{"msg_type":11,"cid":cid,"turn_no":n,"active_uid":uid,"order":[...],"deadline_ms":ms,"remain_ms":ms,"reason":"init|player_join|turn_advance|timeout_skip|player_leave|reconnect_sync|rejected","timestamp":ms}` |
 
 扩展建议：优先使用 `ControllerType.Custom` + `value`（操作码）+ `payload`（JSON 字符串），服务端原样转发，无需改服务端。
 
 服务端局内同步已按场次 `cid` 解耦为可插拔策略（位于 `service/sync/` 包：`MatchSyncMode`、`MatchSyncHandler`、`MatchSyncSession`、`MatchSyncHandlerFactory`）：
 - 可在业务代码中调用 `matchRelayService.setSessionSyncMode(cid, MatchSyncMode.AOI_NEAREST)` 指定场次模式，或调用 `registerHandler(mode, supplier)` 注册自定义处理器。
 - 局内消息支持可选字段 `sync_mode`（`relay_state_op` / `state_snapshot` / `turn_based` / `aoi_nearest`），在场次未预设模式时自动初始化。
-- 服务端 `MatchRelayService` 内置 `match-sync-tick` 单线程调度器（20 Hz / 50ms），统一驱动覆写了 `onTick` 的策略（如 `AOI_NEAREST`）。
+- 服务端 `MatchRelayService` 内置 `match-sync-tick` 单线程调度器（20 Hz / 50ms），统一驱动覆写了 `onTick` 的策略（如 `AOI_NEAREST` 合包与 30s 僵尸巡检、`TURN_BASED` 30s 超时自动跳回合）。
+- **快速重连防误踢**：`MatchSyncSession` 与 `RoomManagerService` 均为每个成员维护当前有效 `activeConnKey`，当旧连接在新连接建立后延迟触发 `onClose` 时自动忽略过期断开事件；同时 `AoiNearestSyncHandler.onPlayerJoin` 会重置重连玩家的可见版本表、`TurnBasedSyncHandler.onPlayerJoin` 会单播 `TurnState(reconnect_sync)` 并补发最近 32 条合法操作历史。
 
 **AOI 压测机器人脚本（`tools/aoi_stress_test.py`）**：
 ```powershell
@@ -771,7 +783,7 @@ python tools/aoi_stress_test.py --bots 1000 --duration 15 --radius 120 --hz 10 -
 cd OnlineServer
 .\mvnw.cmd test -Dtest=AoiAndRelaySyncTest
 ```
-无需启动 MySQL，即可在 1 秒内回归验证 `AOI_NEAREST`（25 人视野封顶、操作仅发给可见观察者、30s 静默僵尸剔除与 `connBindings` 清理）、`TURN_BASED` 与 `STATE_SNAPSHOT` 模式逻辑。
+无需启动 MySQL，即可在 1 秒内回归验证 **5 项核心用例**：`AOI_NEAREST`（25 人视野封顶、操作仅发给可见观察者、30s 静默僵尸剔除与 `connBindings` 清理）、快速重连防旧连接误踢与 AOI 快照重置、`TURN_BASED` 权威回合状态机（越权拒绝、`end_turn=false/true`、防重放、超时跳回合、重连历史补发、行动者离场顺延）以及 `STATE_SNAPSHOT` 后入场补发逻辑。
 
 **实测基准（`192.168.1.111:8081`，`cid=999`，上报 `10 Hz`）**：
 
@@ -922,9 +934,9 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 1. **打包前必须先构建 Addressables**：不先执行 **`Window → Asset Management → Addressables → Groups → Build → New Build → Default Build Script`**（或菜单 **`Build → HotFix`**），独立 `.exe` 启动会因找不到 `StreamingAssets/aa/settings.json` 与 `InvalidKeyException` 在 `AssetsUpdateState` 阶段中断卡死。
 2. **HybridCLR 与 IL2CPP / Mono 切换**：项目 `ProjectSettings/HybridCLRSettings.asset` 默认启用了 HybridCLR（`enable: 1`）。本机未安装 Visual Studio C++ 工具链时 IL2CPP 打包会失败；临时切回 Mono 做联机验证时，需先在 **`HybridCLR → Settings`** 中取消勾选 **`Enable`**，否则会被自动校验强行改回 IL2CPP。
-3. **双开联机必勾 `Run In Background`**：`ProjectSettings.asset` 默认 `runInBackground: 0`。不勾选时切换窗口会导致后台客户端停止发包，超过 `4s` 触发 `MaxSyncDelay` 被剔除。
+3. **双开联机必勾 `Run In Background`**：当前仓库 `ProjectSettings.asset` 已默认开启 **`runInBackground: 1`**（若新建项目未勾选，切换窗口会导致后台客户端停止发包，超过 `4s` 触发 `MaxSyncDelay` 被剔除）。
 4. **自定义场景加入 Build Settings**：将你的 `Lobby` / `Battle` 等场景加入 **`File → Build Settings → Scenes In Build`**，否则运行时切换场景会失败。
-5. **`Util.cs` 中 `ServerType.Local` 的 IP 陷阱**：源码中 `GetServerHost(ServerType.Local)` 返回 `"localhost"`，但 `GetServerHostIP(ServerType.Local)` 硬编码为 `"192.168.1.111"`。本机测试 **`Local + KCP`** 时务必将其改为 `"127.0.0.1"` 或你本机实际 IP。
+5. **`Util.cs` 中的 KCP 纯 IP 配置**：当前仓库 `GetServerHostIP(ServerType.Local)` 已修正为 `"127.0.0.1"`（`Remote / TestServer` 仍按实际服务器公网/内网 IP 修改），使用 KCP 时务必保证返回纯 IP 而非域名。
 6. **独立包日志与排错**：Windows 打包勾选 **`Development Build`** 可实时查看报错；运行日志路径位于：
    `%USERPROFILE%\AppData\LocalLow\OnlineFramework\OnlineFramework\Player.log`
 
@@ -932,7 +944,7 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 1. **服务端没启动能运行吗？** Editor 模式下可以，版本检查失败后会自动降级并继续到 `FrameworkReadyEvent`；若在 `Bootstrap.unity` 的脚本 `Awake()` 中提前将 `IGameModel.StandAlone.Value = true`，`AssetsUpdateState` 会直接短路跳过 HTTP 请求秒进单机。但在 **打包后的独立 `.exe` 中，前提是已提前构建过 Addressables**（否则降级路径中的 `II18NSystem.InitTranslation()` 仍会因找不到 `url.json` 抛异常卡死）。若只想本地测联网但不想装 MySQL，直接执行 `java -jar OnlineServer/target/online_server.jar --spring.profiles.active=memory` 即可零数据库启动服务端。
 2. **局域网 HTTP 请求超时但 WebSocket 正常？** 若开发机开启了 VPN / 系统代理，可能拦截 `192.168.*` 局域网 HTTP 流量导致超时；请将 `192.168.*`、`127.0.0.1`、`localhost` 加入系统代理绕过列表（Bypass）。
-3. **KCP 连不上？** `GetServerHostIP` 必须是纯 IP（注意修正 `Local` 默认的 `192.168.1.111`）；防火墙/安全组放行 UDP `50001`、`50002`。
+3. **KCP 连不上？** `GetServerHostIP` 必须是纯 IP（`Local` 默认为 `127.0.0.1`，`Remote / TestServer` 需按实际服务器 IP 修改）；防火墙/安全组放行 UDP `50001`、`50002`。
 4. **按键不能移动？** 检查角色预制体是否激活、是否误同时挂载了父类 `MPlayer` 与子类脚本、角色子类 `FixedUpdate` 是否实现移动、是否传入正确 uid、Game 窗口是否获得焦点、`Active Input Handling` 是否包含旧输入系统。
 5. **`CS1929 ... requires a receiver of type 'ICanSendEvent'`？** 在调用 `SendEvent` 的类上加 `ICanSendEvent` 接口，或改由 Command 派发。
 6. **修改 `Assets/HotUpdate/` 代码不生效？** 执行菜单 `Build -> Setup Headless Core & Rebuild HotUpdate` 或 `Build -> HotFix` 更新 `HotUpdate.dll.bytes`。
@@ -944,7 +956,11 @@ public class QuickMoveTest : MonoBehaviour, IController {
 
 ### 8.1 当前服务端架构边界
 
-- **可插拔中继模式（Relay）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`），其中 `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人、20 Hz `StringBuilder` 紧凑 JSON 数组合包与 30s 静默僵尸连接自动剔除，配合 `MatchWebSocket` 有界非阻塞异步发送队列（单连接上限 32 条、超限丢旧帧），实测已通过 **1000 人同屏零报错不断流**压测；默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
+- **可插拔同步模式（Relay + 回合权威 + 千人 AOI 原型）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`）：
+  - `TURN_BASED` 已内置服务端权威回合状态机（有序行动队列、行动权校验、单调 `seq` 防重放、30s 超时自动跳回合、行动者离场顺延与断线重连历史补发）；
+  - `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人、20 Hz `StringBuilder` 紧凑 JSON 数组合包与 30s 静默僵尸连接自动剔除，配合 `MatchWebSocket` 有界非阻塞异步发送队列（单连接上限 32 条、超限丢旧帧），实测已通过 **1000 人同屏零报错不断流**压测；
+  - `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `AOI_NEAREST` 默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
+- **服务端实体开发规范（MyBatis-Plus + H2 兼容）**：所有标注 `@TableId(type = IdType.AUTO)` 的数据库实体主键**必须使用包装类型（`Integer` / `Long`）而非基本类型（`int` / `long`）**，避免在 H2 `memory` 模式下基本类型默认值 `0` 被当作显式主键写入从而触发主键冲突。
 - **单机内存状态**：`RoomManagerService` 使用单机内存 `ConcurrentHashMap` 管理房间，默认硬编码上限 **`MAX_PLAYERS_PER_ROOM = 4`**、**`MAX_TOTAL_ROOMS = 256`**（不支持多节点集群水平扩展）。
 - **KCP 端口懒启动**：`KCPRttController`（UDP `50001`）与 `MatchRoomKCPController`（UDP `50002`）是在收到对应的 HTTP `POST` 请求（`/v2/KCP/RttServer` / `/v2/KCP/MatchRoom`）时才懒初始化绑定端口，并非 Spring Boot 启动时立刻监听。
 

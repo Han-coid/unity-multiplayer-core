@@ -27,7 +27,8 @@ public enum MsgType {
     MatchRoomStart = 7,
     PlayerOperat = 8,
     PlayerCompleteGame = 9,
-    AoiSnapshot = 10
+    AoiSnapshot = 10,
+    TurnState = 11
 }
 
 public class NetworkController : MonoBehaviour, IController, ICanSendEvent {

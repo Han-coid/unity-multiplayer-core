@@ -88,17 +88,20 @@ public class MPlayer : MonoBehaviour, IController {
 
     private IEnumerator InterpolateRemoteState(Vector3 targetPos, Quaternion targetRot, Vector3 targetVel) {
         float duration = Mathf.Max(0.05f, gameModel != null ? gameModel.SendMsgOffTime.Value : 0.1f);
+        Vector3 startPos = transform.position;
+        Quaternion startRot = transform.rotation;
         float elapsed = 0f;
         while (elapsed < duration) {
             yield return null;
-            float dt = Time.deltaTime;
-            elapsed += dt;
-            transform.position = Vector3.Lerp(transform.position, targetPos, dt * smoothSpeed);
-            transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, dt * smoothSpeed);
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            transform.position = Vector3.Lerp(startPos, targetPos, t);
+            transform.rotation = Quaternion.Slerp(startRot, targetRot, t);
             if (rig != null && !rig.isKinematic) {
                 rig.velocity = Vector3.SmoothDamp(rig.velocity, targetVel, ref _velRef, 0.05f);
             }
         }
+        transform.SetPositionAndRotation(targetPos, targetRot);
         _syncCor = null;
     }
 

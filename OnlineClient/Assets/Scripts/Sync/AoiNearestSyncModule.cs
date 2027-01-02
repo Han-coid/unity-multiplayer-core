@@ -84,12 +84,14 @@ public class AoiNearestSyncModule : MatchSyncModuleBase {
         }
         EnsurePoolRoot();
         PlayerController spawner = GetSpawner();
-        if (spawner == null || spawner.mPlayerPrefab == null) {
+        if (spawner == null) {
             return;
         }
         for (int i = _peerPool.Count; i < count; i++) {
-            MPlayer created = Object.Instantiate(spawner.mPlayerPrefab, Vector3.zero, Quaternion.identity, _poolRoot);
-            created.name = $"PooledPeer_{i}";
+            MPlayer created = spawner.CreatePlayerInstance($"PooledPeer_{i}", Vector3.zero, Quaternion.identity, _poolRoot);
+            if (created == null) {
+                break;
+            }
             created.gameObject.SetActive(false);
             _peerPool.Push(created);
         }
@@ -205,11 +207,12 @@ public class AoiNearestSyncModule : MatchSyncModuleBase {
         }
 
         PlayerController spawner = GetSpawner();
-        if (spawner != null && spawner.mPlayerPrefab != null) {
-            MPlayer created = Object.Instantiate(spawner.mPlayerPrefab, pos, rot, _poolRoot);
-            created.name = $"PeerPlayer_{uid}";
-            created.gameObject.SetActive(true);
-            return created;
+        if (spawner != null) {
+            MPlayer created = spawner.CreatePlayerInstance($"PeerPlayer_{uid}", pos, rot, _poolRoot);
+            if (created != null) {
+                created.gameObject.SetActive(true);
+                return created;
+            }
         }
 
         GameObject go = new GameObject($"PeerPlayer_{uid}");

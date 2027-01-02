@@ -69,6 +69,7 @@ public class Util {
         public final int PlayerOperat = 8;
         public final int PlayerCompleteGame = 9;
         public final int AoiSnapshot = 10;
+        public final int TurnState = 11;
     }
 
     public static final MsgType msgType = new MsgType();

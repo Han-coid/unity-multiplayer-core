@@ -184,7 +184,10 @@ class AoiAndRelaySyncTest {
             relay.handlePacket("ws:tb1", playerStateJson(601, 1, 5f, 5f), s -> {});
             assertEquals(0, tb2.size(), "TURN_BASED must drop PlayerState");
             relay.handlePacket("ws:tb1", playerOperatJson(601, 1, 4, 99), s -> {});
-            assertEquals(1, tb2.size(), "TURN_BASED must relay PlayerOperat");
+            long opCount = tb2.stream()
+                    .filter(m -> new JSONObject(m).getInt("msg_type") == Util.msgType.PlayerOperat)
+                    .count();
+            assertEquals(1, opCount, "TURN_BASED must relay PlayerOperat");
 
             // 2) STATE_SNAPSHOT：向后入场者补发最新快照，丢弃 PlayerOperat
             List<String> ssLate = new ArrayList<>();
@@ -237,6 +240,109 @@ class AoiAndRelaySyncTest {
                         && enters.getJSONArray(0).getInt(0) == 2;
             });
             assertTrue(restoredPeer, "Reconnected AOI client must receive full enter snapshot of alive peers");
+        } finally {
+            relay.shutdown();
+        }
+    }
+
+    @Test
+    void testTurnBasedStateMachineAuthorityTimeoutLeaveAndReconnect() throws Exception {
+        MatchRelayService relay = new MatchRelayService();
+        try {
+            int cid = 801;
+            List<String> p1Msgs = new CopyOnWriteArrayList<>();
+            List<String> p2Msgs = new CopyOnWriteArrayList<>();
+
+            relay.handlePacket("ws:t1", createPlayerJson(cid, 1, 0f, 0f, "turn_based"), p1Msgs::add);
+            relay.handlePacket("ws:t2", createPlayerJson(cid, 2, 2f, 0f, "turn_based"), p2Msgs::add);
+
+            MatchSyncSession session = getSession(relay, cid);
+            assertNotNull(session);
+            TurnBasedSyncHandler handler = (TurnBasedSyncHandler) session.getHandler();
+            assertEquals(1, handler.getTurnNo());
+            assertEquals(1, handler.getActiveUid());
+
+            // 1) 非当前行动玩家 uid=2 越权操作被拒绝，不得转发给 uid=1
+            p1Msgs.clear();
+            p2Msgs.clear();
+            JSONObject badOp = new JSONObject(playerOperatJson(cid, 2, 4, 10));
+            badOp.set("turn_no", 1);
+            badOp.set("seq", 1);
+            relay.handlePacket("ws:t2", badOp.toString(), p2Msgs::add);
+            assertEquals(0, p1Msgs.size(), "Off-turn operate must not relay to peers");
+            assertTrue(p2Msgs.stream().anyMatch(m -> {
+                JSONObject o = new JSONObject(m);
+                return o.getInt("msg_type") == Util.msgType.TurnState && "rejected".equals(o.getStr("reason"));
+            }), "Off-turn player must receive TurnState(rejected)");
+
+            // 2) 当前行动玩家 uid=1 发送 end_turn=false 操作：转发但不切回合
+            p1Msgs.clear();
+            p2Msgs.clear();
+            JSONObject midOp = new JSONObject(playerOperatJson(cid, 1, 4, 11));
+            midOp.set("turn_no", 1);
+            midOp.set("seq", 1);
+            midOp.set("end_turn", false);
+            relay.handlePacket("ws:t1", midOp.toString(), p1Msgs::add);
+            assertEquals(1, handler.getTurnNo());
+            assertEquals(1, handler.getActiveUid());
+            assertTrue(p2Msgs.stream().anyMatch(m -> new JSONObject(m).getInt("msg_type") == Util.msgType.PlayerOperat));
+
+            // 3) 重复 seq=1 重放被拒绝
+            p1Msgs.clear();
+            p2Msgs.clear();
+            relay.handlePacket("ws:t1", midOp.toString(), p1Msgs::add);
+            assertEquals(0, p2Msgs.size(), "Replayed seq must be rejected");
+            assertTrue(p1Msgs.stream().anyMatch(m -> "rejected".equals(new JSONObject(m).getStr("reason"))));
+
+            // 4) uid=1 发送 seq=2, end_turn=true：推进至第 2 回合（active_uid=2）
+            p1Msgs.clear();
+            p2Msgs.clear();
+            JSONObject endOp = new JSONObject(playerOperatJson(cid, 1, 4, 12));
+            endOp.set("turn_no", 1);
+            endOp.set("seq", 2);
+            endOp.set("end_turn", true);
+            relay.handlePacket("ws:t1", endOp.toString(), p1Msgs::add);
+            assertEquals(2, handler.getTurnNo());
+            assertEquals(2, handler.getActiveUid());
+            assertTrue(p2Msgs.stream().anyMatch(m -> {
+                JSONObject o = new JSONObject(m);
+                return o.getInt("msg_type") == Util.msgType.TurnState
+                        && o.getInt("turn_no") == 2
+                        && o.getInt("active_uid") == 2
+                        && "turn_advance".equals(o.getStr("reason"));
+            }));
+
+            // 5) 模拟回合超时，onTick 自动切回 uid=1（turn_no=3, reason=timeout_skip）
+            p1Msgs.clear();
+            Field deadlineField = TurnBasedSyncHandler.class.getDeclaredField("turnDeadlineMs");
+            deadlineField.setAccessible(true);
+            deadlineField.setLong(handler, System.currentTimeMillis() - 1000L);
+            handler.onTick(session);
+            assertEquals(3, handler.getTurnNo());
+            assertEquals(1, handler.getActiveUid());
+            assertTrue(p1Msgs.stream().anyMatch(m -> "timeout_skip".equals(new JSONObject(m).getStr("reason"))));
+
+            // 6) uid=2 快速重连：单播 TurnState(reconnect_sync) + 补发历史 PlayerOperat
+            List<String> p2Reconnected = new CopyOnWriteArrayList<>();
+            relay.handlePacket("ws:t2-new", createPlayerJson(cid, 2, 2f, 0f, "turn_based"), p2Reconnected::add);
+            assertTrue(p2Reconnected.stream().anyMatch(m -> {
+                JSONObject o = new JSONObject(m);
+                return o.getInt("msg_type") == Util.msgType.TurnState
+                        && "reconnect_sync".equals(o.getStr("reason"))
+                        && o.getInt("turn_no") == 3
+                        && o.getInt("active_uid") == 1;
+            }), "Reconnected player must receive TurnState(reconnect_sync)");
+            long replayedOps = p2Reconnected.stream()
+                    .filter(m -> new JSONObject(m).getInt("msg_type") == Util.msgType.PlayerOperat)
+                    .count();
+            assertEquals(2, replayedOps, "Reconnected player must receive recent PlayerOperat history");
+
+            // 7) 当前行动者 uid=1 离场：自动顺延给 uid=2，不卡死
+            p2Reconnected.clear();
+            relay.handleDisconnect("ws:t1");
+            assertEquals(4, handler.getTurnNo());
+            assertEquals(2, handler.getActiveUid());
+            assertTrue(p2Reconnected.stream().anyMatch(m -> "player_leave".equals(new JSONObject(m).getStr("reason"))));
         } finally {
             relay.shutdown();
         }

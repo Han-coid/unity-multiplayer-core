@@ -56,15 +56,21 @@ public class PlayerController : MonoBehaviour, IController {
         playerMgr.peers[peerUid] = peerPlayer;
     }
 
-    protected virtual MPlayer CreatePlayerInstance(string objName, Vector3 pos, Quaternion rot) {
+    public virtual MPlayer CreatePlayerInstance(string objName, Vector3 pos, Quaternion rot) {
+        return CreatePlayerInstance(objName, pos, rot, transform);
+    }
+
+    public virtual MPlayer CreatePlayerInstance(string objName, Vector3 pos, Quaternion rot, Transform parent) {
+        Transform targetParent = parent != null ? parent : transform;
         if (mPlayerPrefab != null) {
-            MPlayer instance = Instantiate(mPlayerPrefab, pos, rot, transform);
+            MPlayer instance = Instantiate(mPlayerPrefab, pos, rot, targetParent);
             instance.name = objName;
+            instance.gameObject.SetActive(true);
             return instance;
         }
 
         GameObject go = new GameObject(objName);
-        go.transform.SetParent(transform, false);
+        go.transform.SetParent(targetParent, false);
         go.transform.SetPositionAndRotation(pos, rot);
         return go.AddComponent<MPlayer>();
     }
