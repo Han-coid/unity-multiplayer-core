@@ -119,7 +119,7 @@ public class UIController : PersistentMonoSingleton<UIController>, IController {
         }
     }
 
-    public void DestoryPageByLevel(UILevelType levelType) {
+    public void DestroyPageByLevel(UILevelType levelType) {
         if (!pagesGroup.TryGetValue(levelType, out var group)) {
             return;
         }
@@ -131,6 +131,11 @@ public class UIController : PersistentMonoSingleton<UIController>, IController {
             pagesDict.Remove(key);
             group.Remove(key);
         }
+    }
+
+    [Obsolete("Use DestroyPageByLevel(UILevelType) instead.")]
+    public void DestoryPageByLevel(UILevelType levelType) {
+        DestroyPageByLevel(levelType);
     }
 
     private static string ResolvePageAddress(string pageKey) {

@@ -9,6 +9,8 @@ public interface IMatchRoomSystem : ISystem {
     public void MatchRoomCreate();
     public void MatchRoomJoin();
     public void MatchRoomStatus();
+    public void MatchRoomExit();
+    [Obsolete("Use MatchRoomExit() instead.")]
     public void MatchRoomEixt();
     public void MatchRoomStart();
     public void MatchRoomClose();
@@ -27,7 +29,7 @@ public class MatchRoomSystem : AbstractSystem, IMatchRoomSystem {
             succ?.Invoke();
         };
         net.Connect(RequestUrl.matchRoomWSUrl, RequestUrl.kcpMatchRoomUrl,
-            RequestUrl.matchRoomKCPPort);
+            Util.GetRoomKcpPort(net.ServerType));
     }
 
     public void MatchRoomCreate() {
@@ -51,7 +53,7 @@ public class MatchRoomSystem : AbstractSystem, IMatchRoomSystem {
         });
     }
 
-    public void MatchRoomEixt() {
+    public void MatchRoomExit() {
         StringBuilder sb = new StringBuilder();
         JsonWriter w = new JsonWriter(sb);
         w.WriteObjectStart();
@@ -67,6 +69,11 @@ public class MatchRoomSystem : AbstractSystem, IMatchRoomSystem {
         w.Write(this.GetModel<IMatchModel>().IsHouseOwner ? 1 : 0);
         w.WriteObjectEnd();
         this.GetSystem<INetworkSystem>().SendMsgToServer(sb.ToString());
+    }
+
+    [Obsolete("Use MatchRoomExit() instead.")]
+    public void MatchRoomEixt() {
+        MatchRoomExit();
     }
 
     public void MatchRoomJoin() {

@@ -111,7 +111,7 @@ public class AddressableSystem : AbstractSystem, IAddressableSystem {
 
         Debug.Log("DownloadAssets " + str);
         downloadHandle = Addressables.DownloadDependenciesAsync(downloadKeys, Addressables.MergeMode.Union);
-        downloadHandle.Completed += OnDonloadComplete;
+        downloadHandle.Completed += OnDownloadComplete;
         if (totalDownloadSize > 0) {
             while (!downloadHandle.IsDone) {
                 float percent = downloadHandle.GetDownloadStatus().Percent;
@@ -123,11 +123,12 @@ public class AddressableSystem : AbstractSystem, IAddressableSystem {
         }
     }
 
-    private void OnDonloadComplete(AsyncOperationHandle handle) {
+    private void OnDownloadComplete(AsyncOperationHandle handle) {
         if (handle.Status == AsyncOperationStatus.Succeeded) {
             OnCompleteDownload?.Invoke();
         } else {
             downloadFailedTimes += 1;
+            Debug.LogWarning($"[AddressableSystem] Asset download failed (attempt {downloadFailedTimes}, status={handle.Status}, baseUrl={AddressableInfo.BaseUrl}): {handle.OperationException?.Message}. Verify Addressables were built and assets_updating.url is reachable.");
             if (downloadFailedTimes >= 3) {
                 //ChangeDownloadUrl(AddressableInfo.cdn_1);
             }
@@ -151,6 +152,9 @@ public class AddressableSystem : AbstractSystem, IAddressableSystem {
     public async UniTask<AsyncOperationHandle<T>> LoadAssetAsync<T>(string path) {
         AsyncOperationHandle<T> obj = Addressables.LoadAssetAsync<T>(path);
         await obj;
+        if (obj.Status != AsyncOperationStatus.Succeeded) {
+            Debug.LogWarning($"[AddressableSystem] Failed to load Addressables asset '{path}' (status={obj.Status}): {obj.OperationException?.Message}. Ensure Addressables content has been built.");
+        }
         return obj;
     }
 

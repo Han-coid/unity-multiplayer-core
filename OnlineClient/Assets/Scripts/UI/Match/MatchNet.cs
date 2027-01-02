@@ -1,5 +1,6 @@
 using UnityEngine;
 using QFramework;
+using Utils;
 
 public class MatchNet : MonoBehaviour, IController, ICanSendEvent {
     private IMatchSyncSystem _syncSystem;
@@ -16,7 +17,9 @@ public class MatchNet : MonoBehaviour, IController, ICanSendEvent {
             net.ConnectSuccAction = () => {
                 _pendingConnectInit = true;
             };
-            net.Connect(RequestUrl.matchWSUrl, RequestUrl.kcpServerUrl, RequestUrl.matchKCPPort);
+            net.Connect(RequestUrl.matchWSUrl, RequestUrl.kcpServerUrl, Util.GetMatchKcpPort(net.ServerType));
+        } else {
+            Debug.Log("[MatchNet] Skipped match socket connect (StandAlone or non-Match GameType).");
         }
 
         this.RegisterEvent<ExitGameSceneEvent>(OnExitGameScene).UnRegisterWhenGameObjectDestroyed(gameObject);
@@ -30,6 +33,9 @@ public class MatchNet : MonoBehaviour, IController, ICanSendEvent {
 
             var matchInfo = this.GetModel<IMatchModel>().SelectInfo.Value;
             int cid = matchInfo != null ? matchInfo.cid : 0;
+            if (cid <= 0) {
+                Debug.LogWarning("[MatchNet] IMatchModel.SelectInfo is missing or cid <= 0. Make sure MatchRoomStartEvent or EnterMatchCommand populated SelectInfo before connecting.");
+            }
 
             if (isReconnect) {
                 Debug.Log($"[MatchNet] Reconnected to cid={cid}, restoring match state ({_syncSystem?.ActiveMode})");

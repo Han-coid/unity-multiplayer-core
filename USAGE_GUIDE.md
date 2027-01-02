@@ -35,15 +35,17 @@
 │   ├── Assets/Scenes/Bootstrap.unity     # 唯一启动引导场景
 │   ├── Assets/Scripts/                   # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs            # QFramework 架构注册中心
+│   │   ├── API/                          # 极简异步联机门面（OnlineAPI.cs）
+│   │   ├── Config/                       # 统一配置资产（OnlineConfig.cs）
 │   │   ├── System/  Model/  Command/  Event/  Query/   # Event/ 含 NetworkReconnectEvents.cs 等
 │   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule / TurnStateMsg 等 11 个脚本）
 │   │   ├── Game/                         # Launch / NetworkController / UIController / PlayerController / MPlayer
-│   │   ├── UI/                           # UIPenal 基类、I18NText、Match/MatchNet.cs
+│   │   ├── UI/                           # UIPanel/UIPenal 基类、I18NText、Match/MatchNet.cs
 │   │   └── Utility/                      # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
 │   ├── Assets/HotUpdate/                 # HybridCLR 热更程序集源码
 │   ├── Assets/HotUpdateDll/              # HotUpdate.dll.bytes
 │   ├── Assets/AB/                        # Addressables 资源（多语言 / 技能模板 / 单机登录配置）
-│   └── Assets/Editor/                    # FrameworkSetupBuilder / BuildHelper / ApplicationBuilder
+│   └── Assets/Editor/                    # OnlineFrameworkWorkbenchWindow / OnlineConfigMenu / FrameworkSetupBuilder / BuildHelper / ApplicationBuilder
 ├── OnlineServer/  (target/online_server.jar, data.sql, application-memory.properties / schema-memory.sql / data-memory.sql)
 ├── OnlineAdmin/   (online-admin-dist.tar.gz)
 ├── tools/         (aoi_stress_test.py 千人同屏 AOI 压测机器人脚本)
@@ -69,7 +71,7 @@
    - **无数据库一键内存模式（本地开发/压测推荐）**：`java -jar OnlineServer/target/online_server.jar --spring.profiles.active=memory`（内置 H2 内存库自动执行 `schema-memory.sql` / `data-memory.sql`，零 MySQL 配置即可跑通注册登录、房间匹配、局内同步与结算排行榜，重启后清空）。
    - **MySQL 持久化模式**：`java -jar OnlineServer/target/online_server.jar`；数据库密码通过环境变量 `DB_PASSWORD` 覆盖（默认 `123456`）。改源码后用 `.\mvnw.cmd clean package -DskipTests` 重新打包。
 3. **后台**：开发 `npm install --legacy-peer-deps && npm run dev`（`http://localhost:9528`）；生产将 `online-admin-dist.tar.gz` 解压到 Nginx 目录，并把 `/OnlineServer/` 反代到 `127.0.0.1:8081`。
-4. **客户端**：Unity 2022.3.62f2 打开 `OnlineClient`，在 `Assets/Scripts/Utility/Util.cs` 中填写服务器地址（`GetServerHost` 填域名/IP，`GetServerHostIP` 必须填纯 IP 供 KCP 使用），在 `Bootstrap.unity` 的 `NetworkController` 上选择 `Server Type` 与 `Net Type`。
+4. **客户端**：Unity 2022.3.62f2 打开 `OnlineClient`，推荐通过菜单 **`OnlineFramework → Create or Select OnlineConfig`** 生成 `Assets/Resources/OnlineConfig.asset` 统一填写多环境地址、KCP 纯 IP 与默认同步模式（未生成时自动回退 `Assets/Scripts/Utility/Util.cs` 默认值），在 `Bootstrap.unity` 的 `NetworkController` 上确认 `Server Type` 与 `Net Type`。
 
 ---
 
@@ -116,7 +118,7 @@ flowchart TD
 | 6 | `InitUIState` | `IUISystem.InitUI()`，并把 Canvas 交给 `GuidanceSystem` |
 | 7 | `AssetsUpdateState` | `InitDllCommand` 载入热更 DLL → 强更检查 → Addressables 检查/下载 → `FinishDownloadResEvent` → `II18NSystem.InitTranslation()` |
 | 8 | `InitConfigState` | `v1/Config` → `IDataParseSystem.ParseConfig` |
-| 9 | `InitGameConfigState` | `SavaSettingsCommand`（派发 `ChangeSettingEvent`，音频系统同步开关） |
+| 9 | `InitGameConfigState` | `SaveSettingsCommand`（派发 `ChangeSettingEvent`，音频系统同步开关） |
 | 10 | `EnterGameState` | 派发 `FrameworkReadyEvent`，控制权交给业务层 |
 
 ### 3.3 网络消息线程模型
@@ -171,7 +173,7 @@ flowchart TD
 > ```
 > `IController` 可调用 `GetSystem / GetModel / SendCommand / SendQuery / RegisterEvent`。
 > 若需要在非 Command 类中直接 `SendEvent`，类需额外实现 `ICanSendEvent`。
-> 提示：以下为源码真实历史拼写，接入调用时**请勿自行更正**：`MatchRoomEixt`、`SavaSettingsCommand`、`UIPenal`、`UIController.levles`、`DestoryPageByLevel`、`Util.SecondToStirngWithFormat`、`LoadImageFormLocal`、`RecodeLoginCommand`、`UILevelType.Alart`。
+> 提示：部分历史拼写已补齐规范别名（旧名标 `[Obsolete]` 兼容）：`MatchRoomExit`（兼容 `MatchRoomEixt`）、`SaveSettingsCommand`（兼容 `SavaSettingsCommand`）、`UIPanel`（继承 `UIPenal`）、`DestroyPageByLevel`（兼容 `DestoryPageByLevel`）、`Util.SecondToStringWithFormat`（兼容 `SecondToStirngWithFormat`）。其余未更名的历史拼写调用时请保持原名：`UIController.levles`、`LoadImageFormLocal`、`RecodeLoginCommand`、`UILevelType.Alart`。
 
 ### 4.1 架构入口 `OnlineFramework`
 
@@ -194,6 +196,20 @@ flowchart TD
 | System | `IUISystem → UIControllerSystem` |
 | Model | `IGameModel`、`IUserModel`、`IMatchModel`、`ISettingsModel`、`IRoomMsgModel`、`IInputModel` |
 | Utility | `IPlayerPrefsStorage → PlayerPrefsStorage` |
+
+#### 4.1.1 统一配置资产 `OnlineConfig`（`Assets/Scripts/Config/OnlineConfig.cs`）
+通过菜单 **`OnlineFramework → Create or Select OnlineConfig`** 创建 `Assets/Resources/OnlineConfig.asset`（或直接拖入 `NetworkController.onlineConfig`），集中管理 `Local / Remote / TestServer` 的 `httpHost / httpPort / contextPath / kcpHostIp / matchKcpPort / roomKcpPort`，以及默认 `ServerType / NetType / SyncMode / sendIntervalSec / reconnectionTimeout / maxSyncDelayMs / standAlone`。未创建资产时 `Util` 与 `NetworkController` 自动回退内置默认值，零破坏兼容。
+
+#### 4.1.2 极简异步门面 `OnlineAPI`（`Assets/Scripts/API/OnlineAPI.cs`）
+内部 100% 复用 `OnlineFramework.Interface` 与 `UniTask`，隐藏 `IController` 及成对 `Succ/Fail` 事件样板，统一返回 `OnlineResult` / `OnlineResult<T>`（支持 `CancellationToken` 与超时保护）：
+
+| 分类 | 成员 |
+|---|---|
+| 状态属性 | `IsReady`、`IsLoggedIn`、`IsConnected`、`CurrentUid`、`CurrentUserName`、`CurrentSyncMode`、`CurrentTurnNo`、`IsMyTurn`、`Peers` |
+| 配置与模式 | `ApplyConfig(OnlineConfig)`、`SetNetwork(ServerType, NetType)`、`SetSyncMode(MatchSyncMode)` |
+| 异步流程 | `WaitForReadyAsync()`、`RegisterAsync(user, pass)`、`LoginAsync(user, pass)`、`EnterStandAloneAsync()`、`CreateRoomAsync(roomId)`、`JoinRoomAsync(roomId)`、`StartRoomMatchAsync()`、`EnterMatchAsync(cid)` |
+| 局内操作 | `ExitRoom()`、`CloseRoomConnection()`、`SendOperate(type, value, payload)`、`SubmitTurnOperate(...)`、`SubmitTurnTransform(pos, rotY, endTurn, tag)`、`ForceReconnect()` |
+| 事件桥接 | `OnFrameworkReady`、`OnFrameworkInitFail`、`OnRoomMembersChanged`、`OnRoomExited`、`OnMatchStart`、`OnPeerOperate`、`OnTurnStateChanged`、`OnBreakLine`、`OnReconnectFailed`、`OnReconnected` |
 
 ---
 
@@ -246,7 +262,7 @@ flowchart TD
 | `void MatchRoomCreate()` | 连接房间通道后发送 `msg_type=3` 建房，本地标记为房主 |
 | `void MatchRoomJoin()` | 连接房间通道后发送 `msg_type=4` 加房 |
 | `void MatchRoomStatus()` | 发送 `msg_type=5` 拉取成员列表 |
-| `void MatchRoomEixt()` | 发送 `msg_type=6` 退房（房主退出则房间解散） |
+| `void MatchRoomExit()` | 发送 `msg_type=6` 退房（房主退出则房间解散；保留旧名 `MatchRoomEixt()` 标 `[Obsolete]` 向后兼容） |
 | `void MatchRoomStart()` | 房主发送 `msg_type=7` 开局，携带 `SelectInfo` 的 `cid / scene_id / limit_time`（无选择时默认 `1 / 0 / 120`） |
 | `void MatchRoomClose()` | 关闭房间长连接（进入战斗前调用） |
 | `OnCreateMsg / OnJoinMsg / OnStatusMsg / OnExitMsg / OnStartMsg(JsonData)` | 由 `NetworkController` 在主线程调用的回包处理，内部派发对应事件 |
@@ -289,7 +305,7 @@ flowchart TD
 | `UniTask<bool> ShowPageAsync(ShowPageInfo info)` | 可等待的显示页面 |
 | `void HidePage(string pageKey)` | 隐藏页面 |
 | `void HidePageByLevel(UILevelType level)` | 隐藏整层页面 |
-| `void DestoryPageByLevel(UILevelType level)` | 销毁整层页面 |
+| `void DestroyPageByLevel(UILevelType level)` | 销毁整层页面（保留旧名 `DestoryPageByLevel` 标 `[Obsolete]` 兼容） |
 
 `pageKey` 规则：包含 `/` 或以 `.prefab` 结尾时视为完整 Addressables 地址；否则自动拼成 `Assets/Prefabs/UIPage/{pageKey}.prefab`。页面预制体需加入 Addressables。
 
@@ -463,7 +479,7 @@ this.GetSystem<IMatchSyncSystem>().RegisterModule(new MyCustomSyncModule());
 | `InitNetworkCommand` | — | 派发 `InitNetworkEvent`，初始化网络配置 | `InitNetworkEvent` |
 | `InitDllCommand` | — | 加载 Addressables `HotUpdate` 并调用 `Hello.Run()` | — |
 | `FinishDownloadResCommand` | `bool isFinish` | 通知热更结束 | `FinishDownloadResEvent` |
-| `SavaSettingsCommand` | — | 应用设置 | `ChangeSettingEvent` |
+| `SaveSettingsCommand` | — | 应用设置（旧名 `SavaSettingsCommand` 标 `[Obsolete]` 兼容） | `ChangeSettingEvent` |
 | `LoginCommand` | `string userName, string password, bool isRemember = false` | 密码 MD5 后调用 `v1/Login`，成功写入 Model 并上报登录记录 | `LoginSuccEvent` / `LoginFailEvent` |
 | `RegisterCommand` | `string userName, string password` | 调用 `v1/Register` | `RegisterSuccEvent` / `RegisterFailEvent` |
 | `ChangePasswordCommand` | `string password` | 调用 `v2/UserInfo/ModifyPassword` | `ChangePasswordResultEvent` |
@@ -555,6 +571,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 #### `NetworkController`（Bootstrap 场景，常驻）
 | Inspector 字段 | 说明 |
 |---|---|
+| `OnlineConfig onlineConfig` | 可选统一配置资产（留空时自动尝试加载 `Resources/OnlineConfig.asset`） |
+| `bool applyConfigDefaults` | 存在 `OnlineConfig` 时是否自动应用其默认环境、协议、同步模式与重连参数（默认 `true`） |
 | `ServerType serverType` | 服务器环境 |
 | `NetType netType` | `WebSocket` / `KCP`（WebGL 只能 WebSocket） |
 | `string host` | 运行时显示当前 HttpBaseUrl |
@@ -565,9 +583,9 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 成员 | 说明 |
 |---|---|
 | `Transform[] levles` | 与 `UILevelType` 顺序对应的 6 个层级节点 |
-| `InitUI / ShowPage / ShowPageAsync / HidePage / HidePageByLevel / DestoryPageByLevel` | 同 `IUISystem` |
+| `InitUI / ShowPage / ShowPageAsync / HidePage / HidePageByLevel / DestroyPageByLevel` | 同 `IUISystem`（保留旧名 `DestoryPageByLevel` 兼容） |
 
-#### `UIPenal`（UI 页面基类）
+#### `UIPanel` / `UIPenal`（UI 页面基类）
 | 成员 | 说明 |
 |---|---|
 | `abstract void InitData(object data)` | `ShowPageInfo.data` 不为空时调用，用于传参 |
@@ -631,7 +649,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 |---|---|---|
 | `InitNetwork` | `InitNetworkState` | `InitUI` |
 | `InitUI` | `InitUIState` | `AssetsUpdate` |
-| `AssetsUpdate` | `AssetsUpdateState` | 单机模式（`StandAlone=true`）跳过强更与远端热更直达 `InitGameConfig`；联机正常 `InitConfig`；服务端不可达 `InitGameConfig`；强更则停止（注：`OnFinishDownloadRes` 已预留 `isFinish=false → ExitGameState` 分支，但当前 `AddressableSystem.OnDonloadComplete` 失败时仅累加 `downloadFailedTimes`，尚未派发 `FinishDownloadResCommand(false)`） |
+| `AssetsUpdate` | `AssetsUpdateState` | 单机模式（`StandAlone=true`）跳过强更与远端热更直达 `InitGameConfig`；联机正常 `InitConfig`；服务端不可达 `InitGameConfig`；强更则停止（注：`OnFinishDownloadRes` 已预留 `isFinish=false → ExitGameState` 分支，当前 `AddressableSystem.OnDownloadComplete` 失败时会打印明确排查告警并累加 `downloadFailedTimes`，尚未派发 `FinishDownloadResCommand(false)`） |
 | `InitConfig` | `InitConfigState` | 成功 `InitGameConfig`；失败 `ExitGameState` |
 | `InitGameConfig` | `InitGameConfigState` | `EnterGame` |
 | `EnterGame` | `EnterGameState` | 派发 `FrameworkReadyEvent` |
@@ -653,7 +671,7 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `DelayExecuteWithSecond(float, Action)` | 延时执行 |
 | `DelayExecute(Action, Func<bool>)` | 条件满足后执行 |
 | `CountdownCor(int time, Action succ, Text text, string fmt)` | 倒计时协程 |
-| `SecondToStirngWithFormat(double, string)` | 秒数格式化（`m:s`、`h:m:s` 等） |
+| `SecondToStringWithFormat(double, string)` | 秒数格式化（`m:s`、`h:m:s` 等；旧名 `SecondToStirngWithFormat` 标 `[Obsolete]` 兼容） |
 | `GetDateTime(long, string)` / `GetUTCDateTime(long)` | 时间戳转时间 |
 | `GetColorFromString("#RRGGBB[AA]")` | 十六进制颜色 |
 | `DeleteChildren(Transform, int)` | 删除子物体 |
@@ -948,7 +966,11 @@ public class QuickMoveTest : MonoBehaviour, IController {
 4. **按键不能移动？** 检查角色预制体是否激活、是否误同时挂载了父类 `MPlayer` 与子类脚本、角色子类 `FixedUpdate` 是否实现移动、是否传入正确 uid、Game 窗口是否获得焦点、`Active Input Handling` 是否包含旧输入系统。
 5. **`CS1929 ... requires a receiver of type 'ICanSendEvent'`？** 在调用 `SendEvent` 的类上加 `ICanSendEvent` 接口，或改由 Command 派发。
 6. **修改 `Assets/HotUpdate/` 代码不生效？** 执行菜单 `Build -> Setup Headless Core & Rebuild HotUpdate` 或 `Build -> HotFix` 更新 `HotUpdate.dll.bytes`。
-7. **编辑器构建菜单**：`Build -> Setup Headless Core & Rebuild HotUpdate`（重建 Bootstrap 场景与热更 DLL）、`Build -> HotFix`（热更 DLL + Addressables）、`Build -> Local / Remote / TestServer`（按环境打包）。
+7. **编辑器工作台与构建菜单**：
+   - `OnlineFramework -> Workbench (开发者工作台)`：一键环境体检与修复（`Run In Background`、`Bootstrap.unity`、KCP 纯 IP、Addressables 构建产物、HybridCLR 后端一致性、多入口监听冲突）、服务端连通性异步探测、可选测试沙盒一键生成/清理；
+   - `OnlineFramework -> Create or Select OnlineConfig`：一键创建或定位 `Assets/Resources/OnlineConfig.asset`；
+   - `Build -> Setup Headless Core & Rebuild HotUpdate`（重建 Bootstrap 场景与热更 DLL）、`Build -> HotFix`（热更 DLL + Addressables）、`Build -> Local / Remote / TestServer`（按环境打包）。
+8. **历史拼写规范别名（零破坏兼容）**：新业务优先使用规范命名：`IMatchRoomSystem.MatchRoomExit()`（兼容 `MatchRoomEixt`）、`SaveSettingsCommand`（兼容 `SavaSettingsCommand`）、`UIPanel`（继承 `UIPenal`，不破坏既有预制体 GUID）、`IUISystem / UIController.DestroyPageByLevel(...)`（兼容 `DestoryPageByLevel`）、`Util.SecondToStringWithFormat(...)`（兼容 `SecondToStirngWithFormat`）。
 
 ---
 

@@ -24,7 +24,7 @@
 | **LitJson** | `Assets/Plugins/LitJson` | Public Domain / Unlicense | 轻量 JSON 解析库 |
 | **NativeShare** | `Assets/Plugins/NativeShare` | MIT License | 移动端原生分享插件 |
 | **DOTween** | `Assets/Plugins/Demigiant` | Demigiant License | 补间动画插件（对外再分发源码前请核对 Demigiant 授权条款） |
-| **Customizable Skybox / SkillIndicator** | `Assets/Plugins/Customizable Skybox`、`Assets/Plugins/SkillIndicator` | 第三方资源/Unity Asset Store 协议 | 若对外公开分发仓库，请核查对应美术/插件资源是否允许随仓再分发，否则建议移除 |
+| **SkillIndicator** | `Assets/Plugins/SkillIndicator` | 第三方资源/Unity Asset Store 协议 | 供通用 `SkillSystem` 技能指示器使用；若对外公开分发仓库，请核查对应插件资源是否允许随仓再分发，否则建议移除 |
 
 ---
 

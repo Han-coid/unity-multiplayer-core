@@ -198,7 +198,7 @@ public class KCPManager : IController {
                 ConnectSuccAction?.Invoke();
             } else {
                 KCPState = KCPState.Closed;
-                Debug.LogWarning($"[KCPManager] KCP handshake failed: code={result.serverCode}, error={result.error}");
+                Debug.LogWarning($"[KCPManager] KCP handshake failed: code={result.serverCode}, error={result.error}. Verify OnlineServer is running, UDP port {port} is open, and OnlineConfig/Util.GetServerHostIP('{host}') is a valid IPv4 address.");
             }
         } catch (Exception ex) {
             KCPState = KCPState.Closed;

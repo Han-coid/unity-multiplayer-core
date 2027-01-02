@@ -32,6 +32,10 @@ public enum MsgType {
 }
 
 public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
+    [Tooltip("可选统一配置资产；留空时自动尝试加载 Resources/OnlineConfig.asset，均无时使用下方 Inspector 字段")]
+    public OnlineConfig onlineConfig;
+    [Tooltip("存在 OnlineConfig 时是否自动覆盖 serverType / netType / SyncMode 等默认值")]
+    public bool applyConfigDefaults = true;
     public ServerType serverType;
     public NetType netType;
     [SerializeField] public string host;
@@ -57,6 +61,23 @@ public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
     }
 
     private void OnInitNetwork(InitNetworkEvent obj) {
+        if (onlineConfig != null) {
+            OnlineConfig.SetRuntimeOverride(onlineConfig);
+        }
+
+        OnlineConfig activeConfig = OnlineConfig.Current;
+        if (activeConfig != null && applyConfigDefaults) {
+            serverType = activeConfig.defaultServerType;
+            netType = activeConfig.defaultNetType;
+
+            var gameModel = this.GetModel<IGameModel>();
+            gameModel.SyncMode.Value = activeConfig.defaultSyncMode;
+            gameModel.SendMsgOffTime.Value = Mathf.Max(0.05f, activeConfig.sendIntervalSec);
+            gameModel.ReconnectionTimeout.Value = Mathf.Max(1, activeConfig.reconnectionTimeout);
+            gameModel.MaxSyncDelay.Value = Mathf.Max(500, activeConfig.maxSyncDelayMs);
+            gameModel.StandAlone.Value = activeConfig.standAlone;
+        }
+
         var net = this.GetSystem<INetworkSystem>();
         net.ServerType = serverType;
         net.NetType = netType;

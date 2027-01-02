@@ -9,6 +9,7 @@ public class PostCreatePlayerMsgCommand : AbstractCommand {
     protected override void OnExecute() {
         var selfPlayer = this.GetSystem<IPlayerManagerSystem>().SelfPlayer;
         if (selfPlayer == null) {
+            Debug.LogWarning("[PostCreatePlayerMsgCommand] Skipped sending CreatePlayer: IPlayerManagerSystem.SelfPlayer is null. Call PlayerController.SpawnSelfPlayer(...) before MatchNet connects.");
             return;
         }
         var matchInfo = this.GetModel<IMatchModel>().SelectInfo.Value;

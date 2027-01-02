@@ -28,6 +28,7 @@
 - **断线重连状态恢复闭环**：服务端 `MatchSyncSession` / `RoomManagerService` 绑定 `activeConnKey` 防止旧连接延迟关闭误踢重连玩家；客户端 `MatchNet` 重连后自动清空残留队列与旧实体、补发携带 `sync_mode` 的 `CreatePlayer` 并派发 `MatchReconnectedEvent`，`AOI_NEAREST` 自动重置可见集、`TURN_BASED` 自动单播 `TurnState` 与近期操作历史。
 
 - **千人同屏 AOI 实测基准**：`AOI_NEAREST` 配合 `MatchWebSocket` 有界非阻塞异步发送队列与 `StringBuilder` 直写合包，经配套压测脚本 `tools/aoi_stress_test.py` 实测（1000 并发连接、10 Hz 上报）：**零报错不断流**，平均下行带宽 **~4.5 MB/s（~36 Mbps）**，峰值可见人数稳定控制在 **26（≤ 32）**。
+- **配置资产化、工作台与极简异步门面**：支持通过 `OnlineFramework → Create or Select OnlineConfig` 生成 `OnlineConfig.asset` 统一管理多环境地址、端口与默认同步模式；内置 `OnlineFramework → Workbench (开发者工作台)` 提供一键环境体检/修复、服务端连通性探测与可选测试沙盒生成；提供静态异步门面 `OnlineAPI`（基于 `UniTask`），隐藏 QFramework 样板代码，15 行 `async/await` 即可跑通完整联机流程。
 - **双热更新与通用基建**：集成 QFramework、Addressables、HybridCLR、多语言（I18N）、音频/震动、新手引导与通用 `MOBASkill` 技能框架代码。
 
 ---
@@ -40,6 +41,8 @@
 │   ├── Assets/Scenes/Bootstrap.unity # 唯一框架启动场景
 │   ├── Assets/Scripts/               # 框架核心（Main.asmdef）
 │   │   ├── OnlineFramework.cs        # QFramework 架构注册中心
+│   │   ├── API/                      # 极简异步联机门面（OnlineAPI.cs）
+│   │   ├── Config/                   # 统一配置资产（OnlineConfig.cs）
 │   │   ├── Sync/                     # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule 等 11 个脚本）
 │   │   ├── System/ Model/ Command/ Event/ Query/
 │   │   ├── Game/                     # Launch / NetworkController / UIController / PlayerController / MPlayer
@@ -96,11 +99,18 @@ npm run dev
 
 ### 3. 客户端（`OnlineClient`）
 - 使用 **Unity 2022.3.62f2**（或同系列 2022.3 LTS）打开 `OnlineClient/` 目录。
-- 按环境修改 `Assets/Scripts/Utility/Util.cs` 中的服务端地址，打开 `Assets/Scenes/Bootstrap.unity` 即可运行。
-- 切换局内同步模式只需一行代码（进局建连前设置，`CreatePlayer` 会自动同步给服务端）：
+- 在 Unity 菜单点击 **`OnlineFramework → Create or Select OnlineConfig`** 生成 `Assets/Resources/OnlineConfig.asset`（或在 `Assets/Scripts/Utility/Util.cs` 修改默认地址），打开 `Assets/Scenes/Bootstrap.unity` 即可运行。
+- 使用 **`OnlineAPI`** 极简异步门面，15 行代码即可跑通登录 → 建房 → 局内同步：
 
 ```csharp
-this.GetModel<IGameModel>().SyncMode.Value = MatchSyncMode.AoiNearest; // RelayStateOp / StateSnapshot / TurnBased / AoiNearest
+await OnlineAPI.WaitForReadyAsync();
+var login = await OnlineAPI.LoginAsync("player1", "123456");
+if (!login.Success) { Debug.LogError(login.Error); return; }
+
+OnlineAPI.SetSyncMode(MatchSyncMode.TurnBased); // RelayStateOp / StateSnapshot / TurnBased / AoiNearest
+var room = await OnlineAPI.CreateRoomAsync("1001");
+OnlineAPI.OnMatchStart += info => Debug.Log($"开局 cid={info.cid}");
+OnlineAPI.OnTurnStateChanged += e => Debug.Log($"回合#{e.state.turnNo}, 轮到我={e.isMyTurn}");
 ```
 
 ### 4. 运行免 MySQL 单元测试与 AOI 压测机器人

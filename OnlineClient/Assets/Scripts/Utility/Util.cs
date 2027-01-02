@@ -59,11 +59,19 @@ namespace Utils {
         private static int DefaultPort = 8081;
 
         public static string GetServerBaseUrl(ServerType serverType) {
+            OnlineConfig cfg = OnlineConfig.Current;
+            if (cfg != null) {
+                return cfg.GetHttpBaseUrl(serverType);
+            }
             string host = GetServerHost(serverType);
             return "http://" + host + ":" + Port(serverType) + "/OnlineServer/";
         }
 
         public static string GetServerHost(ServerType serverType) {
+            OnlineConfig cfg = OnlineConfig.Current;
+            if (cfg != null) {
+                return cfg.GetHost(serverType);
+            }
             switch (serverType) {
                 case ServerType.Local:
                     return "localhost";
@@ -77,6 +85,10 @@ namespace Utils {
         }
 
         public static string GetServerHostIP(ServerType serverType) {
+            OnlineConfig cfg = OnlineConfig.Current;
+            if (cfg != null) {
+                return cfg.GetKcpIp(serverType);
+            }
             switch (serverType) {
                 case ServerType.Local:
                     return "127.0.0.1";
@@ -87,6 +99,16 @@ namespace Utils {
                 default:
                     return "127.0.0.1";
             }
+        }
+
+        public static int GetMatchKcpPort(ServerType serverType) {
+            OnlineConfig cfg = OnlineConfig.Current;
+            return cfg != null ? cfg.GetMatchKcpPort(serverType) : RequestUrl.matchKCPPort;
+        }
+
+        public static int GetRoomKcpPort(ServerType serverType) {
+            OnlineConfig cfg = OnlineConfig.Current;
+            return cfg != null ? cfg.GetRoomKcpPort(serverType) : RequestUrl.matchRoomKCPPort;
         }
 
         public static string GetContentFromHexString(string hex) {
@@ -138,7 +160,12 @@ namespace Utils {
             }
         }
 
+        [Obsolete("Use SecondToStringWithFormat(double, string) instead.")]
         public static string SecondToStirngWithFormat(double sec, string format) {
+            return SecondToStringWithFormat(sec, format);
+        }
+
+        public static string SecondToStringWithFormat(double sec, string format) {
             format = format.ToLower();
             List<string> availableList = new List<string> { "h:m:s:c", "m:s:c", "h:m:s", "m:s", "h:m:s.c", "s" };
             if (!availableList.Contains(format)) {

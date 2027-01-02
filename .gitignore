@@ -1,0 +1,30 @@
+# OS & Editor temporary files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.bak
+*.swp
+
+# IDE directories
+.idea/
+.vscode/
+.vs/
+
+# Python stress test caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Unity Workbench temporary quick-test sandbox (keep core repo headless)
+OnlineClient/Assets/Samples/QuickTest/
+OnlineClient/Assets/Samples/QuickTest.meta
+OnlineClient/Builds/
+OnlineClient/Build/
+
+# Server & Admin build outputs (also covered in sub-project .gitignore)
+OnlineServer/target/
+OnlineAdmin/node_modules/
+OnlineAdmin/dist/

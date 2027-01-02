@@ -43,8 +43,13 @@ public class WebSocketSystem : AbstractSystem, IWebSocketSystem {
     }
 
     public void SendMsgToServer(string msg) {
-        if (socket != null && socket.ReadyState == WebSocketState.Open && !string.IsNullOrEmpty(msg)) {
+        if (string.IsNullOrEmpty(msg)) {
+            return;
+        }
+        if (socket != null && socket.ReadyState == WebSocketState.Open) {
             socket.SendAsync(msg);
+        } else {
+            Debug.LogWarning($"[WebSocketSystem] Dropped message because WebSocket is not open (state={(socket != null ? socket.ReadyState.ToString() : "null")}, address={address}).");
         }
     }
 

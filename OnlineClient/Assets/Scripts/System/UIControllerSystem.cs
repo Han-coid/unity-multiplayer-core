@@ -1,3 +1,4 @@
+using System;
 using QFramework;
 using Cysharp.Threading.Tasks;
 
@@ -6,6 +7,8 @@ public interface IUISystem : ISystem {
     UniTask<bool> ShowPageAsync(ShowPageInfo info);
     void HidePage(string pageKey);
     void HidePageByLevel(UILevelType levelType);
+    void DestroyPageByLevel(UILevelType levelType);
+    [Obsolete("Use DestroyPageByLevel(UILevelType) instead.")]
     void DestoryPageByLevel(UILevelType levelType);
     UniTask InitUI();
 }
@@ -36,10 +39,15 @@ public class UIControllerSystem : AbstractSystem, IUISystem {
         }
     }
 
-    public void DestoryPageByLevel(UILevelType levelType) {
+    public void DestroyPageByLevel(UILevelType levelType) {
         if (UIController.Instance != null) {
-            UIController.Instance.DestoryPageByLevel(levelType);
+            UIController.Instance.DestroyPageByLevel(levelType);
         }
+    }
+
+    [Obsolete("Use DestroyPageByLevel(UILevelType) instead.")]
+    public void DestoryPageByLevel(UILevelType levelType) {
+        DestroyPageByLevel(levelType);
     }
 
     public UniTask InitUI() {

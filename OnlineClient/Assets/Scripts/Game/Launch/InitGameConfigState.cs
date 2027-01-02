@@ -7,7 +7,7 @@ public class InitGameConfigState : AbstractState<LaunchStates, Launch>, IControl
 
     public override void OnEnter() {
         Screen.sleepTimeout = SleepTimeout.NeverSleep;
-        this.SendCommand<SavaSettingsCommand>();
+        this.SendCommand<SaveSettingsCommand>();
         mFSM.ChangeState(LaunchStates.EnterGame);
     }
 
