@@ -70,6 +70,11 @@ public class Util {
         public final int PlayerCompleteGame = 9;
         public final int AoiSnapshot = 10;
         public final int TurnState = 11;
+        public final int LockstepInput = 12;
+        public final int LockstepFrame = 13;
+        public final int LockstepCatchupReq = 14;
+        public final int AuthInput = 15;
+        public final int AuthSnapshot = 16;
     }
 
     public static final MsgType msgType = new MsgType();

@@ -38,7 +38,7 @@
 │   │   ├── API/                          # 极简异步联机门面（OnlineAPI.cs）
 │   │   ├── Config/                       # 统一配置资产（OnlineConfig.cs）
 │   │   ├── System/  Model/  Command/  Event/  Query/   # Event/ 含 NetworkReconnectEvents.cs 等
-│   │   ├── Sync/                         # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule / TurnStateMsg 等 11 个脚本）
+│   │   ├── Sync/                         # 可插拔局内同步模块（6 种模式共 16 个脚本）
 │   │   ├── Game/                         # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                           # UIPanel/UIPenal 基类、I18NText、Match/MatchNet.cs
 │   │   └── Utility/                      # Util / RequestUrl / PrefKeys / PlayerPrefsStorage
@@ -208,8 +208,8 @@ flowchart TD
 | 状态属性 | `IsReady`、`IsLoggedIn`、`IsConnected`、`CurrentUid`、`CurrentUserName`、`CurrentSyncMode`、`CurrentTurnNo`、`IsMyTurn`、`Peers` |
 | 配置与模式 | `ApplyConfig(OnlineConfig)`、`SetNetwork(ServerType, NetType)`、`SetSyncMode(MatchSyncMode)` |
 | 异步流程 | `WaitForReadyAsync()`、`RegisterAsync(user, pass)`、`LoginAsync(user, pass)`、`EnterStandAloneAsync()`、`CreateRoomAsync(roomId)`、`JoinRoomAsync(roomId)`、`StartRoomMatchAsync()`、`EnterMatchAsync(cid)` |
-| 局内操作 | `ExitRoom()`、`CloseRoomConnection()`、`SendOperate(type, value, payload)`、`SubmitTurnOperate(...)`、`SubmitTurnTransform(pos, rotY, endTurn, tag)`、`ForceReconnect()` |
-| 事件桥接 | `OnFrameworkReady`、`OnFrameworkInitFail`、`OnRoomMembersChanged`、`OnRoomExited`、`OnMatchStart`、`OnPeerOperate`、`OnTurnStateChanged`、`OnBreakLine`、`OnReconnectFailed`、`OnReconnected` |
+| 局内操作 | `ExitRoom()`、`CloseRoomConnection()`、`SendOperate(type, value, payload)`、`SubmitTurnOperate(...)`、`SubmitTurnTransform(pos, rotY, endTurn, tag)`、`SetAuthoritativeInput(ix, iz, buttons)`、`SetLockstepInput(ix, iz, buttons, opCode, payload)`、`ForceReconnect()` |
+| 事件桥接 | `OnFrameworkReady`、`OnFrameworkInitFail`、`OnRoomMembersChanged`、`OnRoomExited`、`OnMatchStart`、`OnPeerOperate`、`OnTurnStateChanged`、`OnAuthSnapshotReceived`、`OnLockstepFrameStepped`、`OnBreakLine`、`OnReconnectFailed`、`OnReconnected` |
 
 ---
 
@@ -378,14 +378,24 @@ flowchart TD
 | `void OnOperateSubmitted(ControllerType, int value, string payload)` | 由 `ExecuteOperateCommand` 调用，决定是否/如何上行操作 |
 | `bool HandleMessage(MsgType msgType, JsonData rawMsg)` | 由 `NetworkSystem.RespondAction` 调用；返回 `true` 表示已消费或抑制，不再入默认队列 |
 
-内置 4 个同步模块：
+内置 6 个同步模块：
 
-| 模式（`MatchSyncMode`） | 实现类 | 服务端策略 | 定时 `PlayerState` | `PlayerOperat` | 适用场景 |
+| 模式（`MatchSyncMode`） | 实现类 | 服务端策略 | 定时 `PlayerState` | `PlayerOperat` / 输入流 | 适用场景 |
 |---|---|---|:-:|:-:|---|
 | `RelayStateOp`（默认） | `RelayStateOpSyncModule` | `RelayStateOpSyncHandler` | 开启（10 Hz） | 开启 | 竞速、跑酷、Cube 移动原型 |
 | `StateSnapshot` | `StateSnapshotSyncModule` | `StateSnapshotSyncHandler` | 开启（并向后入场者补发最新快照） | 抑制 | 自由漫游、展厅、观战 |
 | `TurnBased` | `TurnBasedSyncModule` | `TurnBasedSyncHandler` | 关闭 | 权威回合状态机（行动权校验 / 防重放 / 30s 超时跳回合 / 离场顺延 / 重连历史补发） | 棋牌、卡牌、战棋、低频协作 |
 | `AoiNearest` | `AoiNearestSyncModule` | `AoiNearestSyncHandler` | 开启（默认 20 Hz） | 开启（仅转发给当前可见观察者） | 千人同屏原型（九宫格 20m，最近 25 人 / 移出缓冲 32 人，内置 `[AoiPeerPool]` 对象池，统一复用 `PlayerController.CreatePlayerInstance`） |
+| `AuthoritativeTick` | `AuthoritativeTickSyncModule` | `AuthoritativeTickSyncHandler` | 关闭（服务端下发 20 Hz `AuthSnapshot`） | 上行 `AuthInput`（`msg_type=15`）+ 客户端 CSP 预测回滚 & 远端 100ms 快照插值 | 强反外挂实时竞技（防加速/瞬移/穿墙/越界） |
+| `Lockstep` | `LockstepSyncModule` | `LockstepSyncHandler` | 关闭（服务端 20 Hz 广播 `LockstepFrame`） | 上行定点整数 `LockstepInput`（`msg_type=12`）+ 客户端定点数确定性推演 / 快进追帧 / 哈希校验 | 格斗、RTS、MOBA、确定性小游戏、录像回放 |
+
+`LockstepSyncModule` 核心用法：
+- 内置跨平台确定性定点数 `FixedInt`（`Scale = 1000`）、`FixedVec2`、`DeterministicRng`（`XorShift32`）与 `ILockstepSimulation` 接口（默认实现 `DefaultLockstepSimulation`）；
+- 业务可调用 `SetSimulation(customSim)` 注入自定义确定性战斗逻辑，每帧通过 `SetMoveInput`（或 `OnlineAPI.SetLockstepInput`）提交输入；重连或丢帧时自动触发 `LockstepCatchupReq`（`msg_type=14`）分批快进追帧，每 20 帧上报 `ComputeStateHash()` 供服务端检测 Desync。
+
+`AuthoritativeTickSyncModule` 核心用法：
+- 业务每帧调用 `SetMoveInput(ix, iz, buttons)`（或 `OnlineAPI.SetAuthoritativeInput`）上报操作意图，不直接改本地坐标；
+- 支持 `AddObstacle(minX, minZ, maxX, maxZ)` 对齐服务端静态 AABB 阻挡盒，并暴露 `ServerTick / LastAckSeq / SelfHp / ReconciliationCount / LastReconcileError` 与 `AuthSnapshotReceivedEvent`。
 
 `TurnBasedSyncModule` 额外提供回合状态与位姿提交能力：
 - 只读状态：`CurrentTurnNo`、`ActiveUid`、`IsMyTurn`、`RemainSeconds`、`LastReason`、`LatestTurnState`（收到 `msg_type = 11` 后主线程派发 `TurnStateChangedEvent`，并自动将 `SelfPlayer.isLockSpeed` 设为 `!IsMyTurn` 以锁定非己方回合移动）。
@@ -530,6 +540,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `NetworkReconnectFailedEvent` | — | `NetworkController` 重连次数耗尽仍未连上时触发 |
 | `MatchReconnectedEvent` | `int cid, MatchSyncMode syncMode` | `MatchNet` 断线重连并完成状态恢复（清旧实体、重发 `CreatePlayer`、重启同步）后触发 |
 | `TurnStateChangedEvent` | `TurnStateMsg state, bool isMyTurn` | `TurnBased` 模式收到服务端 `TurnState`（`msg_type = 11`）并在主线程更新回合状态后触发（位于 `Sync/TurnStateMsg.cs`） |
+| `AuthSnapshotReceivedEvent` | `AuthSnapshotMsg snapshot, int reconciliationCount, float lastReconcileError` | `AuthoritativeTick` 模式收到服务端权威快照（`msg_type = 16`）并完成本地 CSP 纠偏后触发（位于 `Sync/AuthSnapshotMsg.cs`） |
+| `LockstepFrameSteppedEvent` | `int frameId, int stateHash, bool isCatchingUp` | `Lockstep` 模式推进确定性逻辑帧后触发（位于 `Sync/LockstepMessages.cs`） |
 
 ---
 
@@ -689,8 +701,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `GameType` | `Match = 0, StandAlone = 1` |
 | `SceneID` | `Bootstrap/Login = 0, Index = 1, Loading = 2, Game = 3`（纯框架版 Build Settings 仅含 Bootstrap，其他值供业务自行使用） |
 | `ControllerType` | `Horizontal = 0, Vertical = 1, Jump = 2, Attack = 3, Custom = 4` |
-| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9, AoiSnapshot 10, TurnState 11` |
-| `MatchSyncMode` | `RelayStateOp = 0, StateSnapshot = 1, TurnBased = 2, AoiNearest = 3`（对应服务端键名 `relay_state_op / state_snapshot / turn_based / aoi_nearest`） |
+| `MsgType` | `CreatePlayer 0, PlayerState 1, DelPlayer 2, MatchRoomCreate 3, MatchRoomJoin 4, MatchRoomStatus 5, MatchRoomExit 6, MatchRoomStart 7, PlayerOperat 8, PlayerCompleteGame 9, AoiSnapshot 10, TurnState 11, LockstepInput 12, LockstepFrame 13, LockstepCatchupReq 14, AuthInput 15, AuthSnapshot 16` |
+| `MatchSyncMode` | `RelayStateOp = 0, StateSnapshot = 1, TurnBased = 2, AoiNearest = 3, AuthoritativeTick = 4, Lockstep = 5`（对应服务端键名 `relay_state_op / state_snapshot / turn_based / aoi_nearest / authoritative_tick / lockstep`） |
 | `UILevelType` | `Prepare, Main, UIPage, Popup, Alart, Debug` |
 | `SoundType` | `Button_Low, Close, Lose, Win` |
 | `LaunchStates` | 见 4.7 |
@@ -736,6 +748,8 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | `AoiEnterEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity, string name`（紧凑数组 `e` 单项） |
 | `AoiUpdateEntry` | `int uid, Vector3 pos, float rotY, Vector3 velocity`（紧凑数组 `u` 单项） |
 | `TurnStateMsg` | `int cid, int turnNo, int activeUid, List<int> order, long deadlineMs, long remainMs, string reason, long timestamp`（位于 `Sync/TurnStateMsg.cs`，提供 `Parse(JsonData)`） |
+| `AuthSnapshotMsg` | `int cid, long tick, long timestamp, Dictionary<int, long> ackByUid, List<AuthPlayerSnapshotEntry> players`（位于 `Sync/AuthSnapshotMsg.cs`，提供 `Parse(JsonData)`） |
+| `LockstepFrameMsg` | `int cid, int frameId, int seed, int logicHz, bool isCatchupBatch, int latestServerFrame, List<LockstepInitPlayer> initPlayers, List<LockstepPlayerInput> inputs, List<LockstepFrameMsg> batchFrames`（位于 `Sync/LockstepMessages.cs`） |
 
 ---
 
@@ -780,6 +794,11 @@ Query：`UserInfoQuery` → 返回当前登录玩家的 `UserInfo`（`this.SendQ
 | 9 | PlayerCompleteGame | `cid, uid, complete_time` |
 | 10 | AoiSnapshot | 服务端 20 Hz（50ms）合包下行：`{"msg_type":10,"cid":cid,"ts":ms,"e":[[uid,px,py,pz,ry,vx,vy,vz,name]],"u":[[uid,px,py,pz,ry,vx,vy,vz]],"l":[uid]}`（仅在 `e`/`u`/`l` 非空时发送） |
 | 11 | TurnState | `TURN_BASED` 服务端下行：`{"msg_type":11,"cid":cid,"turn_no":n,"active_uid":uid,"order":[...],"deadline_ms":ms,"remain_ms":ms,"reason":"init|player_join|turn_advance|timeout_skip|player_leave|reconnect_sync|rejected","timestamp":ms}` |
+| 12 | LockstepInput | `LOCKSTEP` 客户端上行：`{"msg_type":12,"cid":cid,"uid":uid,"f":frame,"ix":-1000..1000,"iz":-1000..1000,"btns":mask,"op_code":0,"payload":"","hash":可选}` |
+| 13 | LockstepFrame | `LOCKSTEP` 服务端 20 Hz 广播/追帧：`{"msg_type":13,"cid":cid,"f":frame,"in":[[uid,ix,iz,btns,opCode,payload],...]}`（`f=0` 含 `seed/hz/init`，追帧包 `catchup:true` 含 `frames:[...]`） |
+| 14 | LockstepCatchupReq | `LOCKSTEP` 客户端追帧请求：`{"msg_type":14,"cid":cid,"uid":uid,"from_frame":n}` |
+| 15 | AuthInput | `AUTHORITATIVE_TICK` 客户端上行：`{"msg_type":15,"cid":cid,"uid":uid,"seq":n,"ix":-1..1,"iz":-1..1,"btns":mask,"timestamp":ms}` |
+| 16 | AuthSnapshot | `AUTHORITATIVE_TICK` 服务端 20 Hz 下行：`{"msg_type":16,"cid":cid,"tick":t,"ts":ms,"ack":{"uid":lastAckSeq},"p":[[uid,px,py,pz,yaw,vx,vy,vz,hp,flags],...]}` |
 
 扩展建议：优先使用 `ControllerType.Custom` + `value`（操作码）+ `payload`（JSON 字符串），服务端原样转发，无需改服务端。
 
@@ -801,7 +820,7 @@ python tools/aoi_stress_test.py --bots 1000 --duration 15 --radius 120 --hz 10 -
 cd OnlineServer
 .\mvnw.cmd test -Dtest=AoiAndRelaySyncTest
 ```
-无需启动 MySQL，即可在 1 秒内回归验证 **5 项核心用例**：`AOI_NEAREST`（25 人视野封顶、操作仅发给可见观察者、30s 静默僵尸剔除与 `connBindings` 清理）、快速重连防旧连接误踢与 AOI 快照重置、`TURN_BASED` 权威回合状态机（越权拒绝、`end_turn=false/true`、防重放、超时跳回合、重连历史补发、行动者离场顺延）以及 `STATE_SNAPSHOT` 后入场补发逻辑。
+无需启动 MySQL，即可在 1 秒内回归验证 **7 项核心用例**：`AOI_NEAREST`（25 人视野封顶、操作仅发给可见观察者、30s 静默僵尸剔除与 `connBindings` 清理）、快速重连防旧连接误踢与 AOI 快照重置、`TURN_BASED` 权威回合状态机、`AUTHORITATIVE_TICK` 服务端权威模拟（防瞬移/防加速/防穿墙/防越界/重连保持位姿）、`LOCKSTEP` 乐观帧同步（按 `uid` 有序帧广播、重连分批追帧、局部补帧与跨端状态哈希 Desync 检测）以及 `STATE_SNAPSHOT` 后入场补发逻辑。
 
 **实测基准（`192.168.1.111:8081`，`cid=999`，上报 `10 Hz`）**：
 
@@ -981,7 +1000,9 @@ public class QuickMoveTest : MonoBehaviour, IController {
 - **可插拔同步模式（Relay + 回合权威 + 千人 AOI 原型）**：服务端 `MatchRelayService` 已抽象为 `MatchSyncHandler` 策略（内置 `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `TURN_BASED` / `AOI_NEAREST`）：
   - `TURN_BASED` 已内置服务端权威回合状态机（有序行动队列、行动权校验、单调 `seq` 防重放、30s 超时自动跳回合、行动者离场顺延与断线重连历史补发）；
   - `AOI_NEAREST` 提供九宫格（20m）、最近 25 人 / 移出缓冲 32 人、20 Hz `StringBuilder` 紧凑 JSON 数组合包与 30s 静默僵尸连接自动剔除，配合 `MatchWebSocket` 有界非阻塞异步发送队列（单连接上限 32 条、超限丢旧帧），实测已通过 **1000 人同屏零报错不断流**压测；
-  - `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `AOI_NEAREST` 默认仍不包含服务端权威物理与防外挂校验（强竞技 Demo 可自定义 `Authoritative` 处理器接入）。
+  - `AUTHORITATIVE_TICK` 已内置服务端权威运动模拟（忽略客户端自报 `PlayerState`、令牌桶防变速加速、静态 AABB 障碍防穿墙与边界裁剪、20 Hz 带 `ack` 权威快照）及客户端 CSP 预测回滚与 100ms 远端插值；
+  - `LOCKSTEP` 已内置乐观 20 Hz 帧广播、重连分批追帧、跨端状态哈希 Desync 检测，以及客户端 `FixedInt / FixedVec2 / DeterministicRng / ILockstepSimulation` 确定性底座；
+  - `RELAY_STATE_OP` / `STATE_SNAPSHOT` / `AOI_NEAREST` 默认仍不包含服务端权威物理校验。
 - **服务端实体开发规范（MyBatis-Plus + H2 兼容）**：所有标注 `@TableId(type = IdType.AUTO)` 的数据库实体主键**必须使用包装类型（`Integer` / `Long`）而非基本类型（`int` / `long`）**，避免在 H2 `memory` 模式下基本类型默认值 `0` 被当作显式主键写入从而触发主键冲突。
 - **单机内存状态**：`RoomManagerService` 使用单机内存 `ConcurrentHashMap` 管理房间，默认硬编码上限 **`MAX_PLAYERS_PER_ROOM = 4`**、**`MAX_TOTAL_ROOMS = 256`**（不支持多节点集群水平扩展）。
 - **KCP 端口懒启动**：`KCPRttController`（UDP `50001`）与 `MatchRoomKCPController`（UDP `50002`）是在收到对应的 HTTP `POST` 请求（`/v2/KCP/RttServer` / `/v2/KCP/MatchRoom`）时才懒初始化绑定端口，并非 Spring Boot 启动时立刻监听。

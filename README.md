@@ -16,7 +16,7 @@
 
 - **纯净底座（Headless Core）**：客户端仅保留唯一启动场景 `Bootstrap.unity` 与核心框架代码，零演示 UI/模型污染。
 - **WebSocket / KCP 跨协议互通**：客户端可按需切换 WebSocket 或 KCP；服务端房间（`RoomManagerService`）与局内（`MatchRelayService`）均支持 WS 与 KCP 客户端同房/同局互通。
-- **可插拔局内同步架构**：客户端 `IMatchSyncSystem` 与服务端 `MatchSyncHandler` 彻底与底层传输解耦，内置 **4 种同步模块**，支持运行时切换与自定义扩展：
+- **可插拔局内同步架构**：客户端 `IMatchSyncSystem` 与服务端 `MatchSyncHandler` 彻底与底层传输解耦，内置 **6 种同步模块**，支持运行时切换与自定义扩展：
 
 | 模式（客户端 / 服务端） | 定时状态 | 操作事件 | 适用场景 |
 | --- | :---: | :---: | --- |
@@ -24,6 +24,8 @@
 | `StateSnapshot` / `STATE_SNAPSHOT` | 10 Hz（后入场补发快照） | 抑制 | 自由漫游、展厅、观战 |
 | `TurnBased` / `TURN_BASED` | 关闭 | 权威回合状态机（行动权/防重放/30s 超时/历史补发） | 棋牌、卡牌、战棋、低频协作 |
 | `AoiNearest` / `AOI_NEAREST` | 20 Hz 紧凑数组合包 | 仅发给可见观察者 | 千人同屏原型（九宫格 20m、进入 25 / 移出 32 迟滞缓冲、30s 僵尸剔除、客户端对象池） |
+| `AuthoritativeTick` / `AUTHORITATIVE_TICK` | 20 Hz 服务端权威快照（带 `ack`） | 输入意图 `AuthInput` + 客户端 CSP 预测回滚 | 反外挂竞技对战、射击、动作竞技（防加速/瞬移/穿墙/越界） |
+| `Lockstep` / `LOCKSTEP` | 关闭（20 Hz `LockstepFrame` 帧广播） | 整数化输入 `LockstepInput` + 定点数确定性推演 + 追帧/哈希校验 | 格斗、RTS、MOBA、确定性小游戏与录像回放 |
 
 - **断线重连状态恢复闭环**：服务端 `MatchSyncSession` / `RoomManagerService` 绑定 `activeConnKey` 防止旧连接延迟关闭误踢重连玩家；客户端 `MatchNet` 重连后自动清空残留队列与旧实体、补发携带 `sync_mode` 的 `CreatePlayer` 并派发 `MatchReconnectedEvent`，`AOI_NEAREST` 自动重置可见集、`TURN_BASED` 自动单播 `TurnState` 与近期操作历史。
 
@@ -43,7 +45,7 @@
 │   │   ├── OnlineFramework.cs        # QFramework 架构注册中心
 │   │   ├── API/                      # 极简异步联机门面（OnlineAPI.cs）
 │   │   ├── Config/                   # 统一配置资产（OnlineConfig.cs）
-│   │   ├── Sync/                     # 可插拔局内同步模块（MatchSyncSystem / AoiNearestSyncModule / TurnBasedSyncModule 等 11 个脚本）
+│   │   ├── Sync/                     # 可插拔局内同步模块（6 种模式：Relay / Snapshot / TurnBased / AOI / Authoritative / Lockstep，共 16 个脚本）
 │   │   ├── System/ Model/ Command/ Event/ Query/
 │   │   ├── Game/                     # Launch / NetworkController / UIController / PlayerController / MPlayer
 │   │   ├── UI/                       # UIPenal 基类、I18NText、Match/MatchNet.cs
@@ -115,7 +117,7 @@ OnlineAPI.OnTurnStateChanged += e => Debug.Log($"回合#{e.state.turnNo}, 轮到
 
 ### 4. 运行免 MySQL 单元测试与 AOI 压测机器人
 ```bash
-# 1) 免 MySQL 服务端同步单测（覆盖 4 种模式、快速重连防误踢、AOI 僵尸剔除与 TurnBased 回合状态机共 5 项）
+# 1) 免 MySQL 服务端同步单测（覆盖全部 6 种模式、快速重连、AOI 僵尸剔除、回合状态机、权威反外挂与帧同步追帧/哈希校验共 7 项）
 cd OnlineServer
 ./mvnw test -Dtest=AoiAndRelaySyncTest
 

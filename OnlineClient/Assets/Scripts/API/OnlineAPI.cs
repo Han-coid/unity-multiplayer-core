@@ -62,8 +62,11 @@ public static class OnlineAPI {
     public static event Action<IReadOnlyDictionary<int, MatchRoomMemberInfo>> OnRoomMembersChanged;
     public static event Action<int, string> OnRoomExited;
     public static event Action<MatchInfo> OnMatchStart;
+    public static event Action<PeerControllerEvent> OnPeerOperateRaw;
     public static event Action<PlayerOperatMsg> OnPeerOperate;
     public static event Action<TurnStateChangedEvent> OnTurnStateChanged;
+    public static event Action<AuthSnapshotReceivedEvent> OnAuthSnapshotReceived;
+    public static event Action<LockstepFrameSteppedEvent> OnLockstepFrameStepped;
     public static event Action OnBreakLine;
     public static event Action OnReconnectFailed;
     public static event Action<MatchReconnectedEvent> OnReconnected;
@@ -147,7 +150,10 @@ public static class OnlineAPI {
         OnRoomExited = null;
         OnMatchStart = null;
         OnPeerOperate = null;
+        OnPeerOperateRaw = null;
         OnTurnStateChanged = null;
+        OnAuthSnapshotReceived = null;
+        OnLockstepFrameStepped = null;
         OnBreakLine = null;
         OnReconnectFailed = null;
         OnReconnected = null;
@@ -182,10 +188,17 @@ public static class OnlineAPI {
             OnMatchStart?.Invoke(_bridge.GetModel<IMatchModel>().SelectInfo.Value);
         }));
         _eventHandles.Add(_bridge.RegisterEvent<PeerControllerEvent>(e => {
+            OnPeerOperateRaw?.Invoke(e);
             OnPeerOperate?.Invoke(e.playerOperatMsg);
         }));
         _eventHandles.Add(_bridge.RegisterEvent<TurnStateChangedEvent>(e => {
             OnTurnStateChanged?.Invoke(e);
+        }));
+        _eventHandles.Add(_bridge.RegisterEvent<AuthSnapshotReceivedEvent>(e => {
+            OnAuthSnapshotReceived?.Invoke(e);
+        }));
+        _eventHandles.Add(_bridge.RegisterEvent<LockstepFrameSteppedEvent>(e => {
+            OnLockstepFrameStepped?.Invoke(e);
         }));
         _eventHandles.Add(_bridge.RegisterEvent<NetworkBreakLineEvent>(e => {
             OnBreakLine?.Invoke();
@@ -476,6 +489,24 @@ public static class OnlineAPI {
             return tb.SubmitTurnTransformOperate(pos, rotY, endTurn, tag);
         }
         Debug.LogWarning($"[OnlineAPI] SubmitTurnTransform called while ActiveMode={CurrentSyncMode} (not TurnBased).");
+        return false;
+    }
+
+    public static bool SetAuthoritativeInput(float ix, float iz, int buttons = 0) {
+        EnsureInitialized();
+        if (_bridge.GetSystem<IMatchSyncSystem>().ActiveModule is AuthoritativeTickSyncModule auth) {
+            auth.SetMoveInput(ix, iz, buttons);
+            return true;
+        }
+        return false;
+    }
+
+    public static bool SetLockstepInput(float ix, float iz, int buttons = 0, int opCode = 0, string payload = "") {
+        EnsureInitialized();
+        if (_bridge.GetSystem<IMatchSyncSystem>().ActiveModule is LockstepSyncModule ls) {
+            ls.SetMoveInput(ix, iz, buttons, opCode, payload);
+            return true;
+        }
         return false;
     }
 

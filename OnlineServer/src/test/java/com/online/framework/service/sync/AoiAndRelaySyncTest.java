@@ -348,6 +348,180 @@ class AoiAndRelaySyncTest {
         }
     }
 
+    private static String authInputJson(int cid, int uid, long seq, float ix, float iz, int btns) {
+        JSONObject obj = new JSONObject();
+        obj.set("msg_type", Util.msgType.AuthInput);
+        obj.set("cid", cid);
+        obj.set("uid", uid);
+        obj.set("seq", seq);
+        obj.set("ix", ix);
+        obj.set("iz", iz);
+        obj.set("btns", btns);
+        obj.set("timestamp", System.currentTimeMillis());
+        return obj.toString();
+    }
+
+    @Test
+    void testAuthoritativeTickAntiCheatObstacleAndReconnect() {
+        MatchRelayService relay = new MatchRelayService();
+        try {
+            int cid = 901;
+            List<String> p1Msgs = new CopyOnWriteArrayList<>();
+            relay.handlePacket("ws:a1", createPlayerJson(cid, 1, 0f, 0f, "authoritative_tick"), p1Msgs::add);
+
+            MatchSyncSession session = getSession(relay, cid);
+            assertNotNull(session);
+            assertEquals(MatchSyncMode.AUTHORITATIVE_TICK, relay.getSessionSyncMode(cid));
+            AuthoritativeTickSyncHandler handler = (AuthoritativeTickSyncHandler) session.getHandler();
+
+            // 1) 伪造 PlayerState 瞬移包必须被彻底忽略
+            relay.handlePacket("ws:a1", playerStateJson(cid, 1, 999f, 999f), p1Msgs::add);
+            assertEquals(0f, handler.getPlayerState(1).px, 0.01f, "Forged PlayerState teleport must be ignored");
+
+            // 2) 变速齿轮/刷包加速外挂：单 Tick 内狂发 20 条 ix=999 输入，受令牌桶与速度上限严格约束
+            p1Msgs.clear();
+            for (long seq = 1; seq <= 20; seq++) {
+                relay.handlePacket("ws:a1", authInputJson(cid, 1, seq, 999f, 0f, 1), p1Msgs::add);
+            }
+            handler.onTick(session);
+            float movedOneTick = handler.getPlayerState(1).px;
+            assertTrue(movedOneTick > 0.25f && movedOneTick <= 0.65f,
+                    "Single tick displacement must be strictly capped by token bucket & maxSpeed, actual=" + movedOneTick);
+            assertTrue(p1Msgs.stream().anyMatch(m -> {
+                JSONObject o = new JSONObject(m);
+                return o.getInt("msg_type") == Util.msgType.AuthSnapshot
+                        && o.getJSONObject("ack").getLong("1", 0L) > 0L
+                        && o.getJSONArray("p").size() == 1;
+            }), "Server must broadcast AuthSnapshot with ackSeq");
+
+            // 3) 防穿墙：在 x=[2,4], z=[-2,2] 放置阻挡墙，持续向 +X 移动 30 Tick 不得穿墙
+            handler.addObstacle(2.0f, -2.0f, 4.0f, 2.0f);
+            long seq = 21;
+            for (int t = 0; t < 30; t++) {
+                relay.handlePacket("ws:a1", authInputJson(cid, 1, seq++, 1f, 0f, 0), p1Msgs::add);
+                handler.onTick(session);
+            }
+            float wallStoppedX = handler.getPlayerState(1).px;
+            assertTrue(wallStoppedX <= 1.51f,
+                    "Player must be blocked by authoritative obstacle at x <= 1.5, actual=" + wallStoppedX);
+
+            // 4) 防越界：持续向 -X 走 100 Tick，必须被钳制在 -arenaHalfExtent (-19.0) 内
+            for (int t = 0; t < 100; t++) {
+                relay.handlePacket("ws:a1", authInputJson(cid, 1, seq++, -1f, 0f, 0), p1Msgs::add);
+                handler.onTick(session);
+            }
+            assertEquals(-AuthoritativeTickSyncHandler.DEFAULT_ARENA_HALF_EXTENT,
+                    handler.getPlayerState(1).px, 0.01f, "Player must be clamped inside arena boundary");
+
+            // 5) 断线重连携带伪造坐标 (15, 15) 不得覆盖服务端权威位置，且立即单播 AuthSnapshot
+            List<String> reconnectedMsgs = new CopyOnWriteArrayList<>();
+            relay.handlePacket("ws:a1-new", createPlayerJson(cid, 1, 15f, 15f, "authoritative_tick"),
+                    reconnectedMsgs::add);
+            assertEquals(-AuthoritativeTickSyncHandler.DEFAULT_ARENA_HALF_EXTENT,
+                    handler.getPlayerState(1).px, 0.01f, "Reconnect must preserve server authoritative position");
+            assertTrue(reconnectedMsgs.stream().anyMatch(m ->
+                    new JSONObject(m).getInt("msg_type") == Util.msgType.AuthSnapshot),
+                    "Reconnected player must immediately receive authoritative snapshot");
+        } finally {
+            relay.shutdown();
+        }
+    }
+
+    private static String lockstepInputJson(int cid, int uid, int frame, int ixMilli, int izMilli, Integer hash) {
+        JSONObject obj = new JSONObject();
+        obj.set("msg_type", Util.msgType.LockstepInput);
+        obj.set("cid", cid);
+        obj.set("uid", uid);
+        obj.set("f", frame);
+        obj.set("ix", ixMilli);
+        obj.set("iz", izMilli);
+        obj.set("btns", 0);
+        obj.set("op_code", 0);
+        obj.set("payload", "");
+        if (hash != null) {
+            obj.set("hash", hash);
+        }
+        return obj.toString();
+    }
+
+    @Test
+    void testLockstepFrameAdvanceCatchupAndDesyncDetection() {
+        MatchRelayService relay = new MatchRelayService();
+        try {
+            int cid = 951;
+            List<String> p1Msgs = new CopyOnWriteArrayList<>();
+            List<String> p2Msgs = new CopyOnWriteArrayList<>();
+
+            relay.handlePacket("ws:ls1", createPlayerJson(cid, 1, 0f, 0f, "lockstep"), p1Msgs::add);
+            relay.handlePacket("ws:ls2", createPlayerJson(cid, 2, 2.5f, 0f, "lockstep"), p2Msgs::add);
+
+            MatchSyncSession session = getSession(relay, cid);
+            assertNotNull(session);
+            assertEquals(MatchSyncMode.LOCKSTEP, relay.getSessionSyncMode(cid));
+            LockstepSyncHandler handler = (LockstepSyncHandler) session.getHandler();
+            assertEquals(0, handler.getCurrentFrame());
+
+            // 1) 提交输入并推进第 1 帧，校验确定性有序广播
+            p1Msgs.clear();
+            p2Msgs.clear();
+            relay.handlePacket("ws:ls2", lockstepInputJson(cid, 2, 0, -1000, 0, null), p2Msgs::add);
+            relay.handlePacket("ws:ls1", lockstepInputJson(cid, 1, 0, 1000, 0, null), p1Msgs::add);
+            handler.onTick(session);
+            assertEquals(1, handler.getCurrentFrame());
+
+            JSONObject f1 = new JSONObject(p1Msgs.get(p1Msgs.size() - 1));
+            assertEquals(Util.msgType.LockstepFrame, f1.getInt("msg_type"));
+            assertEquals(1, f1.getInt("f"));
+            JSONArray inputs = f1.getJSONArray("in");
+            assertEquals(2, inputs.size());
+            // TreeMap 保证按 uid 升序排列：uid=1 在前，uid=2 在后
+            assertEquals(1, inputs.getJSONArray(0).getInt(0));
+            assertEquals(2, inputs.getJSONArray(1).getInt(0));
+
+            // 2) 推进 60 帧后 uid=2 断线重连，自动收到分批追帧包覆盖全部 [0..61] 帧
+            for (int i = 0; i < 60; i++) {
+                handler.onTick(session);
+            }
+            assertEquals(61, handler.getCurrentFrame());
+
+            List<String> p2Reconnected = new CopyOnWriteArrayList<>();
+            relay.handlePacket("ws:ls2-new", createPlayerJson(cid, 2, 2.5f, 0f, "lockstep"), p2Reconnected::add);
+            int totalCatchupFrames = 0;
+            for (String m : p2Reconnected) {
+                JSONObject o = new JSONObject(m);
+                if (o.getInt("msg_type") == Util.msgType.LockstepFrame && Boolean.TRUE.equals(o.getBool("catchup"))) {
+                    totalCatchupFrames += o.getJSONArray("frames").size();
+                }
+            }
+            assertEquals(62, totalCatchupFrames, "Reconnect catchup must deliver all frames [0..61]");
+
+            // 3) 显式 LockstepCatchupReq(from_frame=55) 返回剩余 7 帧 [55..61]
+            p2Reconnected.clear();
+            JSONObject req = new JSONObject();
+            req.set("msg_type", Util.msgType.LockstepCatchupReq);
+            req.set("cid", cid);
+            req.set("uid", 2);
+            req.set("from_frame", 55);
+            relay.handlePacket("ws:ls2-new", req.toString(), p2Reconnected::add);
+            int partialFrames = 0;
+            for (String m : p2Reconnected) {
+                JSONObject o = new JSONObject(m);
+                if (Boolean.TRUE.equals(o.getBool("catchup"))) {
+                    partialFrames += o.getJSONArray("frames").size();
+                }
+            }
+            assertEquals(7, partialFrames, "Partial catchup from 55 to 61 must contain 7 frames");
+
+            // 4) 跨端状态哈希不一致触发 Desync 检测计数
+            assertEquals(0, handler.getDesyncCount());
+            relay.handlePacket("ws:ls1", lockstepInputJson(cid, 1, 20, 0, 0, 11111), p1Msgs::add);
+            relay.handlePacket("ws:ls2-new", lockstepInputJson(cid, 2, 20, 0, 0, 99999), p2Reconnected::add);
+            assertEquals(1, handler.getDesyncCount(), "Mismatched state hashes on same frame must trigger desync count");
+        } finally {
+            relay.shutdown();
+        }
+    }
+
     private static MatchSyncSession getSession(MatchRelayService relay, int cid) {
         try {
             Field f = MatchRelayService.class.getDeclaredField("sessionsByCid");

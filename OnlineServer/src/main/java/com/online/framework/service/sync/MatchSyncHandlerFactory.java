@@ -17,6 +17,8 @@ public class MatchSyncHandlerFactory {
         register(MatchSyncMode.STATE_SNAPSHOT, StateSnapshotSyncHandler::new);
         register(MatchSyncMode.TURN_BASED, TurnBasedSyncHandler::new);
         register(MatchSyncMode.AOI_NEAREST, AoiNearestSyncHandler::new);
+        register(MatchSyncMode.AUTHORITATIVE_TICK, AuthoritativeTickSyncHandler::new);
+        register(MatchSyncMode.LOCKSTEP, LockstepSyncHandler::new);
     }
 
     public void register(MatchSyncMode mode, Supplier<MatchSyncHandler> supplier) {

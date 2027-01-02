@@ -44,9 +44,12 @@ public class MPlayer : MonoBehaviour, IController {
     protected virtual void FixedUpdate() {
         bool isSelf = playerManager != null && playerManager.SelfPlayer == this;
         if (!isSelf && gameModel != null && gameModel.CurGameType == GameType.Match && lastRecvStatusStamp != 0) {
-            // AOI_NEAREST（由服务端 30s 僵尸巡检 + AoiSnapshot.leave 驱动回收）与 TURN_BASED（无高频状态包）豁免客户端 MaxSyncDelay 自动销毁
+            // AOI_NEAREST / TURN_BASED / AUTHORITATIVE_TICK / LOCKSTEP 豁免客户端 MaxSyncDelay 自动销毁
             var syncMode = gameModel.SyncMode.Value;
-            if (syncMode != MatchSyncMode.AoiNearest && syncMode != MatchSyncMode.TurnBased) {
+            if (syncMode != MatchSyncMode.AoiNearest &&
+                syncMode != MatchSyncMode.TurnBased &&
+                syncMode != MatchSyncMode.AuthoritativeTick &&
+                syncMode != MatchSyncMode.Lockstep) {
                 if (Util.GetTime() - lastRecvStatusStamp > gameModel.MaxSyncDelay) {
                     playerManager.RemovePlayer(userInfo.uid);
                 }

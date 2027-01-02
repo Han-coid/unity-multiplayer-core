@@ -185,7 +185,12 @@ public class NetworkSystem : AbstractSystem, INetworkSystem {
                           msgType == MsgType.PlayerOperat ||
                           msgType == MsgType.PlayerCompleteGame ||
                           msgType == MsgType.AoiSnapshot ||
-                          msgType == MsgType.TurnState;
+                          msgType == MsgType.TurnState ||
+                          msgType == MsgType.LockstepInput ||
+                          msgType == MsgType.LockstepFrame ||
+                          msgType == MsgType.LockstepCatchupReq ||
+                          msgType == MsgType.AuthInput ||
+                          msgType == MsgType.AuthSnapshot;
         if (isMatchMsg && this.GetSystem<IMatchSyncSystem>().HandleMessage(msgType, recJD)) {
             return;
         }

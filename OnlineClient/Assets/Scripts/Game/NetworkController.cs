@@ -28,7 +28,12 @@ public enum MsgType {
     PlayerOperat = 8,
     PlayerCompleteGame = 9,
     AoiSnapshot = 10,
-    TurnState = 11
+    TurnState = 11,
+    LockstepInput = 12,
+    LockstepFrame = 13,
+    LockstepCatchupReq = 14,
+    AuthInput = 15,
+    AuthSnapshot = 16
 }
 
 public class NetworkController : MonoBehaviour, IController, ICanSendEvent {
